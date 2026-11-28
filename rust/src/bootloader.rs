@@ -759,4 +759,51 @@ mod tests {
         let twice = render_grub_defaults(&once, false);
         assert_eq!(once, twice);
     }
+
+    #[test]
+    fn grub_bootnext_writer_replaces_file_and_preserves_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory =
+            std::env::temp_dir().join(format!("agsi-grub-bootnext-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("grub");
+
+        fs::write(&path, "GRUB_TIMEOUT=5\nGRUB_DISABLE_BOOTNEXT=true\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        configure_grub_bootnext(&path, true).unwrap();
+
+        let updated = fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("GRUB_TIMEOUT=5"));
+        assert!(updated.contains("GRUB_DISABLE_BOOTNEXT=\"false\""));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert!(!directory.join(".agsi-grub-defaults.tmp").exists());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn grub_bootnext_writer_refuses_stale_temporary_file_without_changing_original() {
+        let directory = std::env::temp_dir().join(format!(
+            "agsi-grub-bootnext-stale-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("grub");
+        let temporary = directory.join(".agsi-grub-defaults.tmp");
+        let original = "GRUB_TIMEOUT=5\nGRUB_DISABLE_BOOTNEXT=\"true\"\n";
+
+        fs::write(&path, original).unwrap();
+        fs::write(&temporary, "do not overwrite").unwrap();
+
+        assert!(configure_grub_bootnext(&path, true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_to_string(&temporary).unwrap(), "do not overwrite");
+
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
