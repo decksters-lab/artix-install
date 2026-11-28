@@ -623,6 +623,14 @@ mod tests {
     }
 
     #[test]
+    fn older_profiles_default_grub_bootnext_to_disabled() {
+        let serialized = toml::to_string_pretty(&InstallConfig::default()).unwrap();
+        let older_profile = serialized.replace("grub_bootnext = false\n", "");
+        let loaded: InstallConfig = toml::from_str(&older_profile).unwrap();
+        assert!(!loaded.software.grub_bootnext);
+    }
+
+    #[test]
     fn locale_timezone_and_keymap_accept_common_safe_values() {
         let mut config = InstallConfig::default();
         config.system.locale = "en_GB.UTF-8".into();
