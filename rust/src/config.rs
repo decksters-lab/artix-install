@@ -84,6 +84,9 @@ pub struct SoftwareConfig {
     pub gpu: GpuChoice,
     pub bootloader: Bootloader,
     pub network: NetworkStack,
+    /// Show GRUB's one-time UEFI BootNext firmware menu entries.
+    #[serde(default)]
+    pub grub_bootnext: bool,
     pub multilib: bool,
     pub noctalia_greeter: bool,
 }
@@ -183,6 +186,7 @@ impl Default for InstallConfig {
                 gpu: GpuChoice::Vm,
                 bootloader: Bootloader::Grub,
                 network: NetworkStack::NetworkManager,
+                grub_bootnext: false,
                 multilib: false,
                 noctalia_greeter: false,
             },
