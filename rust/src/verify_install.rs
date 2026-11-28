@@ -773,6 +773,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grub_bootnext_verification_accepts_profile_default_and_opt_in() {
+        assert!(verify_grub_bootnext(
+            "GRUB_DISABLE_BOOTNEXT=\\"true\\"\\n",
+            "menuentry 'Artix Linux' {}\\n",
+            false,
+        )
+        .is_ok());
+        assert!(verify_grub_bootnext(
+            "GRUB_DISABLE_BOOTNEXT=\\'false\\'\\n",
+            "menuentry 'Artix Linux' {}\\n",
+            true,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn grub_bootnext_verification_rejects_mismatch_and_disabled_menu_entries() {
+        assert!(verify_grub_bootnext(
+            "GRUB_DISABLE_BOOTNEXT=\\"false\\"\\n",
+            "menuentry 'Artix Linux' {}\\n",
+            false,
+        )
+        .is_err());
+        assert!(verify_grub_bootnext(
+            "GRUB_DISABLE_BOOTNEXT=\\"true\\"\\n",
+            "menuentry 'EFI Firmware Setup (EFI BootNext)' {}\\n",
+            false,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn locale_normalization_matches_locale_gen_output() {
         assert_eq!(normalize_locale("en_US.UTF-8"), "en_us.utf8");
         assert_eq!(normalize_locale("en_US.utf8"), "en_us.utf8");
