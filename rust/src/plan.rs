@@ -84,6 +84,10 @@ pub fn format_plan(config: &InstallConfig) -> String {
         "Bootloader:        {}\n",
         config.software.bootloader
     ));
+    output.push_str(&format!(
+        "GRUB BootNext:     {}\n",
+        if config.software.grub_bootnext { "enabled" } else { "disabled (default)" }
+    ));
     output.push_str(&format!("Desktops / WMs:    {}\n", list_desktops(config)));
     output.push_str(&format!(
         "Kernels:            {}\n",
@@ -363,6 +367,14 @@ mod tests {
         let policy = "automatic: preserve existing FAT filesystems; format only a blank EFI partition as FAT32";
         assert!(output.matches(policy).count() >= 2);
         assert!(!output.contains("EFI policy: preserve."));
+    }
+
+    #[test]
+    fn plan_reports_grub_bootnext_preference() {
+        let mut config = InstallConfig::default();
+        assert!(format_plan(&config).contains("GRUB BootNext:     disabled (default)"));
+        config.software.grub_bootnext = true;
+        assert!(format_plan(&config).contains("GRUB BootNext:     enabled"));
     }
 
     #[test]
