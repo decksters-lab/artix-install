@@ -1,7 +1,7 @@
 //! Guarded GRUB installation for the supported UEFI target.
 use std::{
     fs::{self, OpenOptions},
-    os::unix::fs::{FileTypeExt, OpenOptionsExt},
+    os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -167,6 +167,7 @@ pub fn install_grub_uefi(config: &InstallConfig) -> Result<String> {
 
     let mounted = mount_chroot_pseudofilesystems()?;
     let install_result = (|| -> Result<()> {
+        configure_grub_bootnext(&etc.join("default/grub"), config.software.grub_bootnext)?;
         run_chroot(&[
             "grub-install",
             "--target=x86_64-efi",
@@ -238,9 +239,10 @@ pub fn install_grub_uefi(config: &InstallConfig) -> Result<String> {
     let nvram_status = register_nvram_entry(&disk, &efi_part_number);
 
     Ok(format!(
-        "Installed GRUB for UEFI on {} (EFI partition {}). Generated /boot/grub/grub.cfg, {}. {}",
+        "Installed GRUB for UEFI on {} (EFI partition {}). Generated /boot/grub/grub.cfg with UEFI BootNext shortcuts {}. {}. {}",
         disk.display(),
         efi_part_number,
+        if config.software.grub_bootnext { "enabled" } else { "disabled" },
         fallback_status,
         nvram_status
     ))
@@ -621,6 +623,83 @@ fn write_marker(path: &Path) -> Result<()> {
     Ok(())
 }
 
+
+fn configure_grub_bootnext(path: &Path, show_entries: bool) -> Result<()> {
+    ensure_regular_file(path)?;
+    let original = fs::read_to_string(path)
+        .with_context(|| format!("read GRUB defaults {}", path.display()))?;
+    let updated = render_grub_defaults(&original, show_entries);
+    if updated == original {
+        return Ok(());
+    }
+
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("inspect GRUB defaults {}", path.display()))?;
+    let parent = path
+        .parent()
+        .context("GRUB defaults file has no parent directory")?;
+    let temporary = parent.join(".agsi-grub-defaults.tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(metadata.permissions().mode() & 0o777)
+        .open(&temporary)
+        .with_context(|| format!("create temporary GRUB defaults {}", temporary.display()))?;
+
+    let result = (|| -> Result<()> {
+        use std::io::Write;
+        file.write_all(updated.as_bytes())
+            .context("write updated GRUB defaults")?;
+        file.sync_all().context("sync updated GRUB defaults")?;
+        fs::set_permissions(&temporary, metadata.permissions())
+            .context("preserve GRUB defaults permissions")?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error).with_context(|| format!("replace GRUB defaults {}", path.display()));
+    }
+    if let Ok(directory) = fs::File::open(parent) {
+        directory.sync_all().context("sync GRUB defaults directory")?;
+    }
+    Ok(())
+}
+
+fn render_grub_defaults(original: &str, show_entries: bool) -> String {
+    let value = if show_entries { "false" } else { "true" };
+    let mut output = Vec::new();
+    let mut replaced = false;
+
+    for line in original.lines() {
+        let is_assignment = line
+            .trim_start()
+            .split_once('=')
+            .is_some_and(|(name, _)| name.trim() == "GRUB_DISABLE_BOOTNEXT");
+        if is_assignment {
+            if !replaced {
+                output.push(format!("GRUB_DISABLE_BOOTNEXT=\"{value}\""));
+                replaced = true;
+            }
+        } else {
+            output.push(line.to_owned());
+        }
+    }
+
+    if !replaced {
+        output.push(format!("GRUB_DISABLE_BOOTNEXT=\"{value}\""));
+    }
+
+    let mut updated = output.join("\n");
+    updated.push('\n');
+    updated
+}
+
 fn effective_uid() -> Result<u32> {
     let status = fs::read_to_string("/proc/self/status")
         .context("read /proc/self/status to verify effective UID")?;
@@ -632,3 +711,48 @@ fn effective_uid() -> Result<u32> {
         .parse::<u32>()
         .context("effective UID is not numeric")
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grub_bootnext_is_disabled_by_default_without_losing_other_settings() {
+        let original = "# managed defaults\nGRUB_TIMEOUT=5\n";
+        let updated = render_grub_defaults(original, false);
+        assert!(updated.contains("GRUB_TIMEOUT=5"));
+        assert!(updated.contains("GRUB_DISABLE_BOOTNEXT=\"true\""));
+    }
+
+    #[test]
+    fn grub_bootnext_can_be_enabled_explicitly() {
+        let updated = render_grub_defaults("GRUB_TIMEOUT=5\n", true);
+        assert!(updated.contains("GRUB_DISABLE_BOOTNEXT=\"false\""));
+    }
+
+    #[test]
+    fn grub_bootnext_assignment_is_updated_and_duplicates_are_removed() {
+        let original = "GRUB_TIMEOUT=5\nGRUB_DISABLE_BOOTNEXT=false\nGRUB_DISABLE_BOOTNEXT='true'\n";
+        let updated = render_grub_defaults(original, false);
+        assert_eq!(updated.matches("GRUB_DISABLE_BOOTNEXT=").count(), 1);
+        assert!(updated.contains("GRUB_DISABLE_BOOTNEXT=\"true\""));
+        assert!(updated.contains("GRUB_TIMEOUT=5"));
+    }
+
+    #[test]
+    fn commented_bootnext_setting_is_preserved_and_active_setting_is_added() {
+        let original = "#GRUB_DISABLE_BOOTNEXT=false\nGRUB_TIMEOUT=3\n";
+        let updated = render_grub_defaults(original, false);
+        assert!(updated.contains("#GRUB_DISABLE_BOOTNEXT=false"));
+        assert!(updated.contains("GRUB_DISABLE_BOOTNEXT=\"true\""));
+    }
+
+    #[test]
+    fn grub_bootnext_update_is_idempotent() {
+        let once = render_grub_defaults("GRUB_TIMEOUT=5\n", false);
+        let twice = render_grub_defaults(&once, false);
+        assert_eq!(once, twice);
+    }
+}
+
