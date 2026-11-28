@@ -28,6 +28,7 @@ kernels = ["linux"]
 cpu_vendor = "other"
 gpu = "vm"
 bootloader = "grub"
+grub_bootnext = false
 network = "network-manager"
 multilib = false
 noctalia_greeter = false
