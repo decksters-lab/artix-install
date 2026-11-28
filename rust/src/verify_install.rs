@@ -775,14 +775,14 @@ mod tests {
     #[test]
     fn grub_bootnext_verification_accepts_profile_default_and_opt_in() {
         assert!(verify_grub_bootnext(
-            "GRUB_DISABLE_BOOTNEXT=\\\"true\\\"\\n",
-            "menuentry 'Artix Linux' {}\\n",
+            "GRUB_DISABLE_BOOTNEXT=\"true\"\n",
+            "menuentry 'Artix Linux' {}\n",
             false,
         )
         .is_ok());
         assert!(verify_grub_bootnext(
-            "GRUB_DISABLE_BOOTNEXT='false'\\n",
-            "menuentry 'Artix Linux' {}\\n",
+            "GRUB_DISABLE_BOOTNEXT='false'\n",
+            "menuentry 'Artix Linux' {}\n",
             true,
         )
         .is_ok());
@@ -791,14 +791,14 @@ mod tests {
     #[test]
     fn grub_bootnext_verification_rejects_mismatch_and_disabled_menu_entries() {
         assert!(verify_grub_bootnext(
-            "GRUB_DISABLE_BOOTNEXT=\\\"false\\\"\\n",
-            "menuentry 'Artix Linux' {}\\n",
+            "GRUB_DISABLE_BOOTNEXT=\"false\"\n",
+            "menuentry 'Artix Linux' {}\n",
             false,
         )
         .is_err());
         assert!(verify_grub_bootnext(
-            "GRUB_DISABLE_BOOTNEXT=\\\"true\\\"\\n",
-            "menuentry 'EFI Firmware Setup (EFI BootNext)' {}\\n",
+            "GRUB_DISABLE_BOOTNEXT=\"true\"\n",
+            "menuentry 'EFI Firmware Setup (EFI BootNext)' {}\n",
             false,
         )
         .is_err());
