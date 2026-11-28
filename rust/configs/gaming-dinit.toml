@@ -28,6 +28,7 @@ kernels = ["linux", "linux-zen"]
 cpu_vendor = "amd"
 gpu = "amd"
 bootloader = "grub"
+grub_bootnext = false
 network = "network-manager"
 multilib = true
 noctalia_greeter = false
