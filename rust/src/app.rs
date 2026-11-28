@@ -945,6 +945,18 @@ mod tests {
     use crate::discovery::{BlockDevice, BlockPartition};
 
     #[test]
+    fn grub_bootnext_preference_is_off_by_default_and_user_selectable() {
+        let mut app = App::new(InstallConfig::default(), sample_hardware());
+        assert_eq!(app.setting_label(18), "GRUB BootNext entries");
+        assert_eq!(app.setting_value(18), "Disabled");
+        app.selected = 18;
+        assert_eq!(app.single_options(), vec![("Off".to_owned(), true), ("On".to_owned(), false)]);
+        app.adjust(1);
+        assert!(app.config.software.grub_bootnext);
+        assert_eq!(app.setting_value(18), "Enabled");
+    }
+
+    #[test]
     fn cosmalia_is_hidden_when_init_is_not_dinit() {
         let mut app = App::new(InstallConfig::default(), sample_hardware());
         app.selected = 6;
