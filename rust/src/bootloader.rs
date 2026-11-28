@@ -74,6 +74,7 @@ pub fn install_grub_uefi(config: &InstallConfig) -> Result<String> {
     {
         bail!("configured target does not have the expected GPT partition table");
     }
+    verify_efi_system_partition(&table)?;
     let partitions: Vec<PathBuf> = table
         .lines()
         .filter(|line| line.trim_start().starts_with("/dev/"))
@@ -318,6 +319,41 @@ fn verify_kernel_initramfs_pairs(boot: &Path) -> Result<()> {
             bail!("kernel {kernel} has an empty matching initramfs in /mnt/boot");
         }
     }
+    Ok(())
+}
+
+const EFI_SYSTEM_PARTITION_GUID: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+
+fn verify_efi_system_partition(table: &str) -> Result<()> {
+    let partition = table
+        .lines()
+        .find(|line| line.trim_start().starts_with("/dev/"))
+        .context("GPT partition table contains no EFI partition record")?;
+
+    let fields = partition
+        .split_once(':')
+        .map(|(_, fields)| fields)
+        .context("EFI partition record is malformed")?;
+
+    let partition_types: Vec<&str> = fields
+        .split(',')
+        .filter_map(|field| field.trim().split_once('='))
+        .filter(|&(key, _)| key.trim() == "type")
+        .map(|(_, value)| value.trim().trim_matches('"'))
+        .collect();
+
+    let partition_type = match partition_types.as_slice() {
+        [partition_type] => *partition_type,
+        [] => bail!("EFI partition record has no GPT type GUID"),
+        _ => bail!("EFI partition record has multiple GPT type GUID fields"),
+    };
+
+    if !partition_type.eq_ignore_ascii_case(EFI_SYSTEM_PARTITION_GUID) {
+        bail!(
+            "first GPT partition is not an EFI System Partition (expected type {EFI_SYSTEM_PARTITION_GUID}, found {partition_type})"
+        );
+    }
+
     Ok(())
 }
 
@@ -631,4 +667,42 @@ fn effective_uid() -> Result<u32> {
         .context("effective UID is missing from /proc/self/status")?
         .parse::<u32>()
         .context("effective UID is not numeric")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_efi_system_partition_guid() {
+        let table =
+            "/dev/vda1 : start=2048, size=524288, type=c12a7328-f81f-11d2-ba4b-00a0c93ec93b\n";
+        assert!(verify_efi_system_partition(table).is_ok());
+    }
+
+    #[test]
+    fn accepts_uppercase_efi_system_partition_guid() {
+        let table =
+            "/dev/vda1 : start=2048, size=524288, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n";
+        assert!(verify_efi_system_partition(table).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_efi_partition_type() {
+        let table =
+            "/dev/vda1 : start=2048, size=524288, type=ebd0a0a2-b9e5-4433-87c0-68b6b72699c7\n";
+        assert!(verify_efi_system_partition(table).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_or_malformed_partition_type() {
+        assert!(verify_efi_system_partition("/dev/vda1 : start=2048, size=524288\n").is_err());
+        assert!(verify_efi_system_partition("this is not a partition record\n").is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_partition_type_fields() {
+        let table = "/dev/vda1 : start=2048, size=524288, type=c12a7328-f81f-11d2-ba4b-00a0c93ec93b, type=ebd0a0a2-b9e5-4433-87c0-68b6b72699c7\n";
+        assert!(verify_efi_system_partition(table).is_err());
+    }
 }
