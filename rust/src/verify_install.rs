@@ -108,7 +108,11 @@ pub fn verify_installation(config: &InstallConfig) -> Result<String> {
     verify_user_and_privileges(config, &etc)?;
     verify_kernel_images(&Path::new(TARGET).join("boot"))?;
     verify_dinit_services(config, &etc)?;
-    verify_grub_uefi(&etc, &Path::new(TARGET).join("boot"))?;
+    verify_grub_uefi(
+        &etc,
+        &Path::new(TARGET).join("boot"),
+        config.software.grub_bootnext,
+    )?;
     for mountpoint in ["/mnt/dev", "/mnt/proc", "/mnt/sys"] {
         if is_mountpoint(mountpoint)? {
             bail!(
@@ -416,7 +420,7 @@ fn verify_zramen(config: &InstallConfig, dinit: &Path) -> Result<()> {
     Ok(())
 }
 
-fn verify_grub_uefi(etc: &Path, boot: &Path) -> Result<()> {
+fn verify_grub_uefi(etc: &Path, boot: &Path, show_bootnext: bool) -> Result<()> {
     ensure_real_directory(boot)?;
     ensure_real_directory(&boot.join("EFI"))?;
     ensure_real_directory(&boot.join("EFI/Artix"))?;
@@ -427,6 +431,9 @@ fn verify_grub_uefi(etc: &Path, boot: &Path) -> Result<()> {
     }
     ensure_nonempty_file(&boot.join("EFI/Artix/grubx64.efi"))?;
     ensure_nonempty_file(&boot.join("grub/grub.cfg"))?;
+    let defaults = read_regular_file(&etc.join("default/grub"))?;
+    let grub_cfg = read_regular_file(&boot.join("grub/grub.cfg"))?;
+    verify_grub_bootnext(&defaults, &grub_cfg, show_bootnext)?;
     let fallback_marker = boot.join("EFI/BOOT").join(GRUB_MARKER);
     if path_exists(&fallback_marker)? {
         ensure_real_directory(&boot.join("EFI/BOOT"))?;
@@ -434,6 +441,30 @@ fn verify_grub_uefi(etc: &Path, boot: &Path) -> Result<()> {
         if read_regular_file(&fallback_marker)? != "Managed by AGSI.\n" {
             bail!("AGSI fallback EFI marker is invalid");
         }
+    }
+    Ok(())
+}
+
+
+fn verify_grub_bootnext(defaults: &str, grub_cfg: &str, show_bootnext: bool) -> Result<()> {
+    let expected = if show_bootnext { "false" } else { "true" };
+    let values: Vec<_> = defaults
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == "GRUB_DISABLE_BOOTNEXT")
+                .then_some(value.trim().trim_matches(|character| character == '"' || character == '\''))
+        })
+        .collect();
+    if values.as_slice() != [expected] {
+        bail!("GRUB BootNext setting does not match the selected installation profile");
+    }
+    if !show_bootnext && grub_cfg.contains("EFI BootNext") {
+        bail!("GRUB menu still contains EFI BootNext entries although they are disabled in the profile");
     }
     Ok(())
 }
