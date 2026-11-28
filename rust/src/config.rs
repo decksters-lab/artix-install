@@ -84,6 +84,9 @@ pub struct SoftwareConfig {
     pub gpu: GpuChoice,
     pub bootloader: Bootloader,
     pub network: NetworkStack,
+    /// Show GRUB's one-time UEFI BootNext firmware menu entries.
+    #[serde(default)]
+    pub grub_bootnext: bool,
     pub multilib: bool,
     pub noctalia_greeter: bool,
 }
@@ -183,6 +186,7 @@ impl Default for InstallConfig {
                 gpu: GpuChoice::Vm,
                 bootloader: Bootloader::Grub,
                 network: NetworkStack::NetworkManager,
+                grub_bootnext: false,
                 multilib: false,
                 noctalia_greeter: false,
             },
@@ -616,6 +620,14 @@ mod tests {
         assert!(config.validate().is_ok());
         assert!(config.disk.target.is_none());
         assert_eq!(config.software.kernels, vec![Kernel::Linux]);
+    }
+
+    #[test]
+    fn older_profiles_default_grub_bootnext_to_disabled() {
+        let serialized = toml::to_string_pretty(&InstallConfig::default()).unwrap();
+        let older_profile = serialized.replace("grub_bootnext = false\n", "");
+        let loaded: InstallConfig = toml::from_str(&older_profile).unwrap();
+        assert!(!loaded.software.grub_bootnext);
     }
 
     #[test]
