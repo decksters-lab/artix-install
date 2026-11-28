@@ -86,7 +86,11 @@ pub fn format_plan(config: &InstallConfig) -> String {
     ));
     output.push_str(&format!(
         "GRUB BootNext:     {}\n",
-        if config.software.grub_bootnext { "enabled" } else { "disabled (default)" }
+        if config.software.grub_bootnext {
+            "enabled"
+        } else {
+            "disabled (default)"
+        }
     ));
     output.push_str(&format!("Desktops / WMs:    {}\n", list_desktops(config)));
     output.push_str(&format!(

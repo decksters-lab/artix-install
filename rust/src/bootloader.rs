@@ -242,7 +242,11 @@ pub fn install_grub_uefi(config: &InstallConfig) -> Result<String> {
         "Installed GRUB for UEFI on {} (EFI partition {}). Generated /boot/grub/grub.cfg with UEFI BootNext shortcuts {}. {}. {}",
         disk.display(),
         efi_part_number,
-        if config.software.grub_bootnext { "enabled" } else { "disabled" },
+        if config.software.grub_bootnext {
+            "enabled"
+        } else {
+            "disabled"
+        },
         fallback_status,
         nvram_status
     ))
@@ -623,7 +627,6 @@ fn write_marker(path: &Path) -> Result<()> {
     Ok(())
 }
 
-
 fn configure_grub_bootnext(path: &Path, show_entries: bool) -> Result<()> {
     ensure_regular_file(path)?;
     let original = fs::read_to_string(path)
@@ -633,8 +636,8 @@ fn configure_grub_bootnext(path: &Path, show_entries: bool) -> Result<()> {
         return Ok(());
     }
 
-    let metadata = fs::metadata(path)
-        .with_context(|| format!("inspect GRUB defaults {}", path.display()))?;
+    let metadata =
+        fs::metadata(path).with_context(|| format!("inspect GRUB defaults {}", path.display()))?;
     let parent = path
         .parent()
         .context("GRUB defaults file has no parent directory")?;
@@ -666,7 +669,9 @@ fn configure_grub_bootnext(path: &Path, show_entries: bool) -> Result<()> {
         return Err(error).with_context(|| format!("replace GRUB defaults {}", path.display()));
     }
     if let Ok(directory) = fs::File::open(parent) {
-        directory.sync_all().context("sync GRUB defaults directory")?;
+        directory
+            .sync_all()
+            .context("sync GRUB defaults directory")?;
     }
     Ok(())
 }
@@ -712,7 +717,6 @@ fn effective_uid() -> Result<u32> {
         .context("effective UID is not numeric")
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,7 +737,8 @@ mod tests {
 
     #[test]
     fn grub_bootnext_assignment_is_updated_and_duplicates_are_removed() {
-        let original = "GRUB_TIMEOUT=5\nGRUB_DISABLE_BOOTNEXT=false\nGRUB_DISABLE_BOOTNEXT='true'\n";
+        let original =
+            "GRUB_TIMEOUT=5\nGRUB_DISABLE_BOOTNEXT=false\nGRUB_DISABLE_BOOTNEXT='true'\n";
         let updated = render_grub_defaults(original, false);
         assert_eq!(updated.matches("GRUB_DISABLE_BOOTNEXT=").count(), 1);
         assert!(updated.contains("GRUB_DISABLE_BOOTNEXT=\"true\""));
@@ -755,4 +760,3 @@ mod tests {
         assert_eq!(once, twice);
     }
 }
-

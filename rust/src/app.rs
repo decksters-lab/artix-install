@@ -950,7 +950,10 @@ mod tests {
         assert_eq!(app.setting_label(18), "GRUB BootNext entries");
         assert_eq!(app.setting_value(18), "Disabled");
         app.selected = 18;
-        assert_eq!(app.single_options(), vec![("Off".to_owned(), true), ("On".to_owned(), false)]);
+        assert_eq!(
+            app.single_options(),
+            vec![("Off".to_owned(), true), ("On".to_owned(), false)]
+        );
         app.adjust(1);
         assert!(app.config.software.grub_bootnext);
         assert_eq!(app.setting_value(18), "Enabled");
