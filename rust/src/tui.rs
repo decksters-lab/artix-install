@@ -154,7 +154,9 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
             match key.code {
                 KeyCode::Char('q') => break,
                 KeyCode::Esc => {
-                    if app.section_open {
+                    if app.confirm_save_overwrite {
+                        app.cancel_save_overwrite();
+                    } else if app.section_open {
                         app.section_open = false;
                     } else {
                         break;
