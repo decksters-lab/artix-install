@@ -1238,10 +1238,12 @@ mod tests {
 
     #[test]
     fn setting_status_distinguishes_required_and_optional_choices() {
-        let app = App::new(InstallConfig::default(), HardwareSnapshot::default());
+        let mut app = App::new(InstallConfig::default(), HardwareSnapshot::default());
 
         assert_eq!(app.setting_status(1), SettingStatus::Attention);
         assert_eq!(app.setting_status(2), SettingStatus::Attention);
+        assert_eq!(app.setting_status(4), SettingStatus::Ready);
+        app.config.disk.swap.mode = SwapMode::None;
         assert_eq!(app.setting_status(4), SettingStatus::Optional);
         assert_eq!(app.setting_status(5), SettingStatus::Optional);
         assert_eq!(app.setting_status(6), SettingStatus::Optional);
