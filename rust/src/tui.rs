@@ -1,4 +1,4 @@
-use std::io::{self, Stdout};
+use std::{io::{self, Stdout}, path::Path};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -16,10 +16,10 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, PartitionRole, SETTING_COUNT},
+    app::{App, PartitionRole, SETTING_COUNT, SettingStatus},
     config::InstallConfig,
-    discovery::{HardwareSnapshot, format_bytes},
-    plan,
+    discovery::{self, HardwareSnapshot, format_bytes},
+    package_check, plan, preflight,
 };
 
 type AppTerminal = Terminal<CrosstermBackend<Stdout>>;
@@ -32,7 +32,7 @@ pub fn run(config: InstallConfig, hardware: HardwareSnapshot) -> Result<()> {
         return Err(error).context("enter alternate screen");
     }
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = match Terminal::new(backend) {
+    let terminal = match Terminal::new(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
             let _ = disable_raw_mode();
@@ -40,17 +40,77 @@ pub fn run(config: InstallConfig, hardware: HardwareSnapshot) -> Result<()> {
             return Err(error).context("initialize terminal renderer");
         }
     };
+    let mut session = TerminalSession::new(terminal);
     let mut app = App::new(config, hardware);
-    let result = run_loop(&mut terminal, &mut app);
-    restore_terminal(&mut terminal)?;
-    result
+    let result = run_loop(session.terminal_mut(), &mut app);
+    let cleanup = session.restore();
+
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(run_error), Ok(())) => Err(run_error),
+        (Ok(()), Err(cleanup_error)) => Err(cleanup_error),
+        (Err(run_error), Err(cleanup_error)) => {
+            Err(run_error.context(format!("terminal cleanup also failed: {cleanup_error:#}")))
+        }
+    }
 }
 
-fn restore_terminal(terminal: &mut AppTerminal) -> Result<()> {
-    disable_raw_mode().context("disable raw terminal mode")?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen).context("leave alternate screen")?;
-    terminal.show_cursor().context("show terminal cursor")?;
-    Ok(())
+struct TerminalSession {
+    terminal: AppTerminal,
+    restored: bool,
+}
+
+impl TerminalSession {
+    fn new(terminal: AppTerminal) -> Self {
+        Self {
+            terminal,
+            restored: false,
+        }
+    }
+
+    fn terminal_mut(&mut self) -> &mut AppTerminal {
+        &mut self.terminal
+    }
+
+    fn restore(&mut self) -> Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+
+        self.restored = true;
+        let mut errors = Vec::new();
+
+        if let Err(error) = disable_raw_mode() {
+            errors.push(format!("disable raw terminal mode: {error}"));
+        }
+
+        if let Err(error) = execute!(self.terminal.backend_mut(), LeaveAlternateScreen) {
+            errors.push(format!("leave alternate screen: {error}"));
+        }
+
+        if let Err(error) = self.terminal.show_cursor() {
+            errors.push(format!("show terminal cursor: {error}"));
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "terminal restoration was incomplete: {}",
+                errors.join("; ")
+            ))
+        }
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        if !self.restored
+            && let Err(error) = self.restore()
+        {
+            eprintln!("AGSI: {error:#}");
+        }
+    }
 }
 
 fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
@@ -58,6 +118,21 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
         terminal.draw(|frame| render(frame, app))?;
         if let Event::Key(key) = event::read()? {
             if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            if app.show_install_review {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => {
+                        app.show_install_review = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        app.review_scroll = app.review_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        app.review_scroll = app.review_scroll.saturating_add(1);
+                    }
+                    _ => {}
+                }
                 continue;
             }
             if app.show_storage {
@@ -94,7 +169,9 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
             match key.code {
                 KeyCode::Char('q') => break,
                 KeyCode::Esc => {
-                    if app.section_open {
+                    if app.confirm_save_overwrite {
+                        app.cancel_save_overwrite();
+                    } else if app.section_open {
                         app.section_open = false;
                     } else {
                         break;
@@ -140,8 +217,10 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
                         app.enter_section();
                     }
                 }
-                KeyCode::Char(' ') if app.section_open && matches!(app.selected, 6 | 7) => {
-                    app.toggle_multi_selection();
+                KeyCode::Char('i') if !app.section_open => {
+                    app.status = "Running read-only installation readiness checks...".into();
+                    terminal.draw(|frame| render(frame, app))?;
+                    run_install_readiness(app);
                 }
                 KeyCode::Char('p') if !app.section_open => app.show_plan = !app.show_plan,
                 KeyCode::Char('?') if !app.section_open => app.show_help = !app.show_help,
@@ -157,7 +236,100 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
     Ok(())
 }
 
+fn run_install_readiness(app: &mut App) {
+    let config_valid = app.config.validate().is_ok();
+    let hardware = discovery::discover();
+    let preflight_report = preflight::run(&app.config, &hardware);
+    app.hardware = hardware;
+
+    let (package_text, packages_ready) = if config_valid {
+        match package_check::check(&app.config, Path::new("pacman")) {
+            Ok(report) => {
+                let ready = !report.has_problems();
+                (report.render(), ready)
+            }
+            Err(error) => (
+                format!("Package availability check failed: {error:#}\n"),
+                false,
+            ),
+        }
+    } else {
+        (
+            "Package availability check skipped because configuration validation failed.\n".into(),
+            false,
+        )
+    };
+
+    let ready = config_valid && preflight_report.is_ready() && packages_ready;
+    let overall = if ready {
+        "NO BLOCKING ISSUES DETECTED"
+    } else {
+        "BLOCKED — RESOLVE THE REPORTED ISSUES"
+    };
+    app.install_review = format!(
+        "INSTALLATION READINESS — READ ONLY\n=================================\n\nOverall: {overall}\n\n{}\n{}\nNo installation stage was executed. No disk was modified and no packages were installed.",
+        preflight_report.render(),
+        package_text
+    );
+    app.show_install_review = true;
+    app.review_scroll = 0;
+    app.status = if ready {
+        "Readiness checks found no blockers. This is not authorization to install.".into()
+    } else {
+        "Readiness checks found blockers. No installation actions were run.".into()
+    };
+}
+
+fn render_install_review(frame: &mut Frame<'_>, app: &App) {
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(3),
+        ])
+        .split(frame.area());
+
+    let header = Paragraph::new("ARTIX GRANULAR SYSTEM INSTALLER  /  INSTALLATION READINESS")
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan)),
+        );
+    frame.render_widget(header, sections[0]);
+
+    let report = Paragraph::new(app.install_review.as_str())
+        .block(
+            Block::default()
+                .title(" Read-only checks — ↑/↓ to scroll ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: false })
+        .scroll((app.review_scroll, 0));
+    frame.render_widget(report, sections[1]);
+
+    let footer = Paragraph::new(vec![
+        Line::from(vec![
+            keycap("↑/↓"),
+            Span::raw(" Scroll  "),
+            keycap("Esc / I / Q"),
+            Span::raw(" Return to configuration"),
+        ]),
+        Line::from(Span::styled(
+            app.status.as_str(),
+            Style::default().fg(Color::Yellow),
+        )),
+    ])
+    .block(Block::default().borders(Borders::ALL));
+    frame.render_widget(footer, sections[2]);
+}
+
 fn render(frame: &mut Frame<'_>, app: &App) {
+    if app.show_install_review {
+        render_install_review(frame, app);
+        return;
+    }
     if app.show_storage {
         render_storage(frame, app);
         return;
@@ -211,10 +383,7 @@ fn render(frame: &mut Frame<'_>, app: &App) {
         .constraints([Constraint::Length(27), Constraint::Min(30)])
         .split(outer[1]);
     let items: Vec<ListItem<'_>> = (0..SETTING_COUNT)
-        .map(|index| {
-            let marker = "●";
-            ListItem::new(format!(" {marker} {:<19}", app.setting_label(index)))
-        })
+        .map(|index| setting_list_item(app, index))
         .collect();
     let list = List::new(items)
         .block(
@@ -332,10 +501,11 @@ fn render(frame: &mut Frame<'_>, app: &App) {
         return;
     } else {
         let content = format!(
-            "{}\n\nCurrent value\n  {}\n\n{}\n\nSafety state\n  {}\n\nHardware summary\n  Firmware: {}\n  Memory: {}\n  Disks found: {}\n\nProfile summary\n  Init: {}\n  Root: {}\n  Desktops: {}\n  Kernels: {}\n  Bootloader: {}",
+            "{}\n\nCurrent value\n  {}\n\n{}\n\nSetting markers\n  ✓ Configured  ! Required choice  ○ Optional\n\n{}\n\nSafety state\n  {}\n\nHardware summary\n  Firmware: {}\n  Memory: {}\n  Disks found: {}\n\nProfile summary\n  Init: {}\n  Root: {}\n  Desktops: {}\n  Kernels: {}\n  Bootloader: {}",
             app.setting_label(app.selected),
             app.setting_value(app.selected),
             app.setting_description(app.selected),
+            app.configuration_validation_summary(),
             if app.config.disk.target.is_none() {
                 "No target disk selected; disk actions blocked."
             } else {
@@ -384,6 +554,8 @@ fn render(frame: &mut Frame<'_>, app: &App) {
             Span::raw(" Partitions  "),
             keycap("P"),
             Span::raw(" Plan  "),
+            keycap("I"),
+            Span::raw(" Readiness  "),
             keycap("S"),
             Span::raw(" Save  "),
             keycap("?"),
@@ -683,6 +855,21 @@ fn render_storage(frame: &mut Frame<'_>, app: &App) {
     );
 }
 
+fn setting_list_item(app: &App, index: usize) -> ListItem<'static> {
+    let (marker, color) = match app.setting_status(index) {
+        SettingStatus::Ready => ("✓", Color::Green),
+        SettingStatus::Attention => ("!", Color::Yellow),
+        SettingStatus::Optional => ("○", Color::DarkGray),
+    };
+    ListItem::new(Line::from(vec![
+        Span::styled(
+            format!(" {marker} "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("{:<19}", app.setting_label(index))),
+    ]))
+}
+
 fn render_disks(frame: &mut Frame<'_>, app: &App) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -732,10 +919,7 @@ fn render_disks(frame: &mut Frame<'_>, app: &App) {
         .split(outer[1]);
 
     let settings: Vec<ListItem<'_>> = (0..SETTING_COUNT)
-        .map(|index| {
-            let marker = "●";
-            ListItem::new(format!(" {marker} {:<19}", app.setting_label(index)))
-        })
+        .map(|index| setting_list_item(app, index))
         .collect();
     let settings_list = List::new(settings)
         .block(
@@ -906,6 +1090,7 @@ fn help_text() -> String {
         "D            Open read-only hardware and disk inventory",
         "M            Open partition manager and assign existing partitions",
         "P            Toggle installation plan preview",
+        "I            Run read-only installation readiness checks",
         "S            Save profile as ./agsi.toml",
         "?            Toggle this help screen",
         "Q / Esc      Quit from the main settings list",
@@ -915,10 +1100,10 @@ fn help_text() -> String {
         "It blocks selection of mounted, read-only or held devices.",
         "Selecting a disk only stores its path in the plan; it cannot write to it.",
         "",
-        "IMPORTANT",
-        "This version is a UI and configuration prototype only.",
-        "It does not execute commands or write to disks.",
-        "Optional packages require live repository checks before installation.",
+        "INSTALLATION READINESS",
+        "The I screen runs configuration, live-environment and package checks only.",
+        "It does not execute installer stages, write to disks or install packages.",
+        "A clear readiness report is not authorization to begin installation.",
     ]
     .join("\n")
 }
