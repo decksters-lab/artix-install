@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::Write,
     path::Path,
 };
@@ -1054,6 +1054,7 @@ fn cycle<T: Copy + PartialEq>(current: T, options: &[T], delta: isize) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use crate::discovery::{BlockDevice, BlockPartition};
 
     #[test]
