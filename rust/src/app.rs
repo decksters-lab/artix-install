@@ -1,4 +1,8 @@
-use std::fs;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::Path,
+};
 
 use anyhow::{Context, Result};
 
@@ -68,6 +72,7 @@ pub struct App {
     pub selected_disk: usize,
     pub show_storage: bool,
     pub selected_partition: usize,
+    pub confirm_save_overwrite: bool,
 }
 
 impl App {
@@ -86,6 +91,7 @@ impl App {
             selected_disk: 0,
             show_storage: false,
             selected_partition: 0,
+            confirm_save_overwrite: false,
         }
     }
 
@@ -957,14 +963,48 @@ impl App {
     }
 
     pub fn save_config(&mut self) -> Result<()> {
+        let overwrite = self.confirm_save_overwrite;
+        self.confirm_save_overwrite = false;
+
         self.config
             .validate()
             .map_err(|issues| anyhow::anyhow!(issues.join("; ")))?;
         let contents = toml::to_string_pretty(&self.config).context("serialize configuration")?;
-        fs::write("agsi.toml", contents).context("write agsi.toml")?;
-        self.status = "Saved configuration to ./agsi.toml".into();
+
+        match write_profile(Path::new("agsi.toml"), &contents, overwrite) {
+            Ok(()) => {
+                self.status = "Saved configuration to ./agsi.toml".into();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.confirm_save_overwrite = true;
+                self.status =
+                    "./agsi.toml already exists. Press s again to overwrite, or Esc to cancel."
+                        .into();
+            }
+            Err(error) => return Err(error).context("write agsi.toml"),
+        }
+
         Ok(())
     }
+
+    pub fn cancel_save_overwrite(&mut self) {
+        self.confirm_save_overwrite = false;
+        self.status = "Profile overwrite cancelled; existing ./agsi.toml was left unchanged.".into();
+    }
+}
+
+fn write_profile(path: &Path, contents: &str, overwrite: bool) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true);
+
+    if overwrite {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+
+    let mut file = options.open(path)?;
+    file.write_all(contents.as_bytes())
 }
 
 fn list_values<T: std::fmt::Display>(values: &[T]) -> String {
@@ -1442,4 +1482,27 @@ mod tests {
             Some(std::path::Path::new("/dev/nvme0n1p1"))
         );
     }
+    #[test]
+    fn profile_writer_refuses_to_replace_an_existing_file_without_explicit_confirmation() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "agsi-profile-save-{}-{}.toml",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+
+        fs::write(&path, "original profile").unwrap();
+
+        let error = write_profile(&path, "replacement profile", false).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original profile");
+
+        write_profile(&path, "replacement profile", true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement profile");
+
+        fs::remove_file(path).unwrap();
+    }
+
 }
