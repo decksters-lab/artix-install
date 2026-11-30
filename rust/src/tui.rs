@@ -16,7 +16,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, PartitionRole, SETTING_COUNT},
+    app::{App, PartitionRole, SettingStatus, SETTING_COUNT},
     config::InstallConfig,
     discovery::{HardwareSnapshot, format_bytes},
     plan,
@@ -268,10 +268,7 @@ fn render(frame: &mut Frame<'_>, app: &App) {
         .constraints([Constraint::Length(27), Constraint::Min(30)])
         .split(outer[1]);
     let items: Vec<ListItem<'_>> = (0..SETTING_COUNT)
-        .map(|index| {
-            let marker = "●";
-            ListItem::new(format!(" {marker} {:<19}", app.setting_label(index)))
-        })
+        .map(|index| setting_list_item(app, index))
         .collect();
     let list = List::new(items)
         .block(
@@ -389,10 +386,11 @@ fn render(frame: &mut Frame<'_>, app: &App) {
         return;
     } else {
         let content = format!(
-            "{}\n\nCurrent value\n  {}\n\n{}\n\nSafety state\n  {}\n\nHardware summary\n  Firmware: {}\n  Memory: {}\n  Disks found: {}\n\nProfile summary\n  Init: {}\n  Root: {}\n  Desktops: {}\n  Kernels: {}\n  Bootloader: {}",
+            "{}\n\nCurrent value\n  {}\n\n{}\n\nSetting markers\n  ✓ Configured  ! Required choice  ○ Optional\n\n{}\n\nSafety state\n  {}\n\nHardware summary\n  Firmware: {}\n  Memory: {}\n  Disks found: {}\n\nProfile summary\n  Init: {}\n  Root: {}\n  Desktops: {}\n  Kernels: {}\n  Bootloader: {}",
             app.setting_label(app.selected),
             app.setting_value(app.selected),
             app.setting_description(app.selected),
+            app.configuration_validation_summary(),
             if app.config.disk.target.is_none() {
                 "No target disk selected; disk actions blocked."
             } else {
@@ -740,6 +738,21 @@ fn render_storage(frame: &mut Frame<'_>, app: &App) {
     );
 }
 
+fn setting_list_item(app: &App, index: usize) -> ListItem<'static> {
+    let (marker, color) = match app.setting_status(index) {
+        SettingStatus::Ready => ("✓", Color::Green),
+        SettingStatus::Attention => ("!", Color::Yellow),
+        SettingStatus::Optional => ("○", Color::DarkGray),
+    };
+    ListItem::new(Line::from(vec![
+        Span::styled(
+            format!(" {marker} "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("{:<19}", app.setting_label(index))),
+    ]))
+}
+
 fn render_disks(frame: &mut Frame<'_>, app: &App) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -789,10 +802,7 @@ fn render_disks(frame: &mut Frame<'_>, app: &App) {
         .split(outer[1]);
 
     let settings: Vec<ListItem<'_>> = (0..SETTING_COUNT)
-        .map(|index| {
-            let marker = "●";
-            ListItem::new(format!(" {marker} {:<19}", app.setting_label(index)))
-        })
+        .map(|index| setting_list_item(app, index))
         .collect();
     let settings_list = List::new(settings)
         .block(
