@@ -740,9 +740,9 @@ impl App {
         match self.config.validate() {
             Ok(()) => "Configuration validation: passed.".into(),
             Err(issues) => format!(
-                "Configuration validation: {} issue(s).\\n  - {}",
+                "Configuration validation: {} issue(s).\n  - {}",
                 issues.len(),
-                issues.join("\\n  - ")
+                issues.join("\n  - ")
             ),
         }
     }
