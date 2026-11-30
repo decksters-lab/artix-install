@@ -73,6 +73,9 @@ pub struct App {
     pub show_storage: bool,
     pub selected_partition: usize,
     pub confirm_save_overwrite: bool,
+    pub show_install_review: bool,
+    pub install_review: String,
+    pub review_scroll: u16,
 }
 
 impl App {
@@ -92,6 +95,9 @@ impl App {
             show_storage: false,
             selected_partition: 0,
             confirm_save_overwrite: false,
+            show_install_review: false,
+            install_review: String::new(),
+            review_scroll: 0,
         }
     }
 
