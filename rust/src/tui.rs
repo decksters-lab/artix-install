@@ -1,4 +1,4 @@
-use std::io::{self, Stdout};
+use std::{io::{self, Stdout}, path::Path};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -18,8 +18,8 @@ use ratatui::{
 use crate::{
     app::{App, PartitionRole, SETTING_COUNT, SettingStatus},
     config::InstallConfig,
-    discovery::{HardwareSnapshot, format_bytes},
-    plan,
+    discovery::{self, HardwareSnapshot, format_bytes},
+    package_check, plan, preflight,
 };
 
 type AppTerminal = Terminal<CrosstermBackend<Stdout>>;
@@ -120,6 +120,21 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            if app.show_install_review {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => {
+                        app.show_install_review = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        app.review_scroll = app.review_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        app.review_scroll = app.review_scroll.saturating_add(1);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if app.show_storage {
                 match key.code {
                     KeyCode::Char('q') => break,
@@ -202,6 +217,11 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
                         app.enter_section();
                     }
                 }
+                KeyCode::Char('i') if !app.section_open => {
+                    app.status = "Running read-only installation readiness checks...".into();
+                    terminal.draw(|frame| render(frame, app))?;
+                    run_install_readiness(app);
+                }
                 KeyCode::Char('p') if !app.section_open => app.show_plan = !app.show_plan,
                 KeyCode::Char('?') if !app.section_open => app.show_help = !app.show_help,
                 KeyCode::Char('s') if !app.section_open => {
@@ -216,7 +236,100 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
     Ok(())
 }
 
+fn run_install_readiness(app: &mut App) {
+    let config_valid = app.config.validate().is_ok();
+    let hardware = discovery::discover();
+    let preflight_report = preflight::run(&app.config, &hardware);
+    app.hardware = hardware;
+
+    let (package_text, packages_ready) = if config_valid {
+        match package_check::check(&app.config, Path::new("pacman")) {
+            Ok(report) => {
+                let ready = !report.has_problems();
+                (report.render(), ready)
+            }
+            Err(error) => (
+                format!("Package availability check failed: {error:#}\n"),
+                false,
+            ),
+        }
+    } else {
+        (
+            "Package availability check skipped because configuration validation failed.\n".into(),
+            false,
+        )
+    };
+
+    let ready = config_valid && preflight_report.is_ready() && packages_ready;
+    let overall = if ready {
+        "NO BLOCKING ISSUES DETECTED"
+    } else {
+        "BLOCKED — RESOLVE THE REPORTED ISSUES"
+    };
+    app.install_review = format!(
+        "INSTALLATION READINESS — READ ONLY\n=================================\n\nOverall: {overall}\n\n{}\n{}\nNo installation stage was executed. No disk was modified and no packages were installed.",
+        preflight_report.render(),
+        package_text
+    );
+    app.show_install_review = true;
+    app.review_scroll = 0;
+    app.status = if ready {
+        "Readiness checks found no blockers. This is not authorization to install.".into()
+    } else {
+        "Readiness checks found blockers. No installation actions were run.".into()
+    };
+}
+
+fn render_install_review(frame: &mut Frame<'_>, app: &App) {
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(3),
+        ])
+        .split(frame.area());
+
+    let header = Paragraph::new("ARTIX GRANULAR SYSTEM INSTALLER  /  INSTALLATION READINESS")
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan)),
+        );
+    frame.render_widget(header, sections[0]);
+
+    let report = Paragraph::new(app.install_review.as_str())
+        .block(
+            Block::default()
+                .title(" Read-only checks — ↑/↓ to scroll ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: false })
+        .scroll((app.review_scroll, 0));
+    frame.render_widget(report, sections[1]);
+
+    let footer = Paragraph::new(vec![
+        Line::from(vec![
+            keycap("↑/↓"),
+            Span::raw(" Scroll  "),
+            keycap("Esc / I / Q"),
+            Span::raw(" Return to configuration"),
+        ]),
+        Line::from(Span::styled(
+            app.status.as_str(),
+            Style::default().fg(Color::Yellow),
+        )),
+    ])
+    .block(Block::default().borders(Borders::ALL));
+    frame.render_widget(footer, sections[2]);
+}
+
 fn render(frame: &mut Frame<'_>, app: &App) {
+    if app.show_install_review {
+        render_install_review(frame, app);
+        return;
+    }
     if app.show_storage {
         render_storage(frame, app);
         return;
@@ -441,6 +554,8 @@ fn render(frame: &mut Frame<'_>, app: &App) {
             Span::raw(" Partitions  "),
             keycap("P"),
             Span::raw(" Plan  "),
+            keycap("I"),
+            Span::raw(" Readiness  "),
             keycap("S"),
             Span::raw(" Save  "),
             keycap("?"),
@@ -975,6 +1090,7 @@ fn help_text() -> String {
         "D            Open read-only hardware and disk inventory",
         "M            Open partition manager and assign existing partitions",
         "P            Toggle installation plan preview",
+        "I            Run read-only installation readiness checks",
         "S            Save profile as ./agsi.toml",
         "?            Toggle this help screen",
         "Q / Esc      Quit from the main settings list",
@@ -984,10 +1100,10 @@ fn help_text() -> String {
         "It blocks selection of mounted, read-only or held devices.",
         "Selecting a disk only stores its path in the plan; it cannot write to it.",
         "",
-        "IMPORTANT",
-        "This version is a UI and configuration prototype only.",
-        "It does not execute commands or write to disks.",
-        "Optional packages require live repository checks before installation.",
+        "INSTALLATION READINESS",
+        "The I screen runs configuration, live-environment and package checks only.",
+        "It does not execute installer stages, write to disks or install packages.",
+        "A clear readiness report is not authorization to begin installation.",
     ]
     .join("\n")
 }
