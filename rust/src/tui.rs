@@ -16,7 +16,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, PartitionRole, SettingStatus, SETTING_COUNT},
+    app::{App, PartitionRole, SETTING_COUNT, SettingStatus},
     config::InstallConfig,
     discovery::{HardwareSnapshot, format_bytes},
     plan,
