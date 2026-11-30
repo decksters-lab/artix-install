@@ -140,9 +140,6 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
                         app.enter_section();
                     }
                 }
-                KeyCode::Char(' ') if app.section_open && matches!(app.selected, 6 | 7) => {
-                    app.toggle_multi_selection();
-                }
                 KeyCode::Char('p') if !app.section_open => app.show_plan = !app.show_plan,
                 KeyCode::Char('?') if !app.section_open => app.show_help = !app.show_help,
                 KeyCode::Char('s') if !app.section_open => {
