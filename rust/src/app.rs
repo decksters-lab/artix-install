@@ -710,7 +710,10 @@ impl App {
     fn partitioning_needs_attention(&self) -> bool {
         let disk = &self.config.disk;
         let target_selected = disk.target.as_ref().is_some_and(|target| {
-            self.hardware.disks.iter().any(|device| &device.path == target)
+            self.hardware
+                .disks
+                .iter()
+                .any(|device| &device.path == target)
         });
         if !target_selected {
             return true;
