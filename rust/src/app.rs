@@ -46,6 +46,15 @@ pub enum PartitionRole {
     Swap,
 }
 
+/// A concise completeness indicator for an installation setting.
+/// This is not a substitute for full configuration validation or preflight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingStatus {
+    Ready,
+    Attention,
+    Optional,
+}
+
 pub struct App {
     pub config: InstallConfig,
     pub selected: usize,
@@ -672,6 +681,72 @@ impl App {
         }
     }
 
+    /// Classify whether a setting is configured, still needs a required choice,
+    /// or represents an intentionally optional feature.
+    ///
+    /// Full cross-field validation remains the responsibility of
+    /// InstallConfig::validate; these markers are only a quick completeness aid.
+    pub fn setting_status(&self, index: usize) -> SettingStatus {
+        let disk = &self.config.disk;
+        let target_selected = disk.target.as_ref().is_some_and(|target| {
+            self.hardware.disks.iter().any(|device| &device.path == target)
+        });
+
+        match index {
+            1 if !target_selected => SettingStatus::Attention,
+            2 if self.partitioning_needs_attention() => SettingStatus::Attention,
+            4 if disk.swap.mode == SwapMode::None => SettingStatus::Optional,
+            5 if !disk.encryption => SettingStatus::Optional,
+            6 if self.config.software.desktop_environments.is_empty() => {
+                SettingStatus::Optional
+            }
+            14 if !self.config.software.multilib => SettingStatus::Optional,
+            17 if !self.config.software.noctalia_greeter => SettingStatus::Optional,
+            _ => SettingStatus::Ready,
+        }
+    }
+
+    fn partitioning_needs_attention(&self) -> bool {
+        let disk = &self.config.disk;
+        let target_selected = disk.target.as_ref().is_some_and(|target| {
+            self.hardware.disks.iter().any(|device| &device.path == target)
+        });
+        if !target_selected {
+            return true;
+        }
+
+        match disk.partitioning {
+            Partitioning::Automatic => false,
+            Partitioning::Manual => {
+                disk.root_partition.is_none()
+                    || (self.config.system.firmware == FirmwareMode::Uefi
+                        && disk.efi_partition.is_none())
+                    || (disk.swap.mode == SwapMode::Partition
+                        && disk.swap_partition.is_none())
+            }
+            Partitioning::DualBoot => {
+                self.config.system.firmware != FirmwareMode::Uefi
+                    || disk.root_partition.is_none()
+                    || disk.efi_partition.is_none()
+                    || disk.efi_policy != EfiPolicy::Preserve
+            }
+        }
+    }
+
+    /// Report the authoritative configuration validator result in the detail pane.
+    /// Validation checks configuration consistency, not hardware readiness or permission
+    /// to perform destructive operations.
+    pub fn configuration_validation_summary(&self) -> String {
+        match self.config.validate() {
+            Ok(()) => "Configuration validation: passed.".into(),
+            Err(issues) => format!(
+                "Configuration validation: {} issue(s).\\n  - {}",
+                issues.len(),
+                issues.join("\\n  - ")
+            ),
+        }
+    }
+
     pub fn setting_description(&self, index: usize) -> &'static str {
         match index {
             0 => {
@@ -1159,6 +1234,68 @@ mod tests {
 
         assert!(app.show_disks);
         assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn setting_status_distinguishes_required_and_optional_choices() {
+        let app = App::new(InstallConfig::default(), HardwareSnapshot::default());
+
+        assert_eq!(app.setting_status(1), SettingStatus::Attention);
+        assert_eq!(app.setting_status(2), SettingStatus::Attention);
+        assert_eq!(app.setting_status(4), SettingStatus::Optional);
+        assert_eq!(app.setting_status(5), SettingStatus::Optional);
+        assert_eq!(app.setting_status(6), SettingStatus::Optional);
+        assert_eq!(app.setting_status(7), SettingStatus::Ready);
+        assert_eq!(app.setting_status(14), SettingStatus::Optional);
+        assert_eq!(app.setting_status(17), SettingStatus::Optional);
+    }
+
+    #[test]
+    fn automatic_partitioning_is_complete_after_target_selection() {
+        let mut app = App::new(InstallConfig::default(), sample_hardware());
+        app.config.disk.target = Some("/dev/nvme0n1".into());
+
+        assert_eq!(app.setting_status(1), SettingStatus::Ready);
+        assert_eq!(app.setting_status(2), SettingStatus::Ready);
+    }
+
+    #[test]
+    fn manual_partitioning_needs_root_and_efi_assignments() {
+        let mut app = manual_app();
+        assert_eq!(app.setting_status(2), SettingStatus::Attention);
+
+        app.config.disk.root_partition = Some("/dev/nvme0n1p2".into());
+        assert_eq!(app.setting_status(2), SettingStatus::Attention);
+
+        app.config.disk.efi_partition = Some("/dev/nvme0n1p1".into());
+        assert_eq!(app.setting_status(2), SettingStatus::Ready);
+    }
+
+    #[test]
+    fn manual_swap_partition_is_required_when_partition_swap_is_selected() {
+        let mut app = manual_app();
+        app.config.disk.root_partition = Some("/dev/nvme0n1p2".into());
+        app.config.disk.efi_partition = Some("/dev/nvme0n1p1".into());
+        app.config.disk.swap.mode = SwapMode::Partition;
+
+        assert_eq!(app.setting_status(2), SettingStatus::Attention);
+        app.config.disk.swap_partition = Some("/dev/nvme0n1p3".into());
+        assert_eq!(app.setting_status(2), SettingStatus::Ready);
+    }
+
+    #[test]
+    fn dual_boot_requires_uefi_root_efi_and_preserve_policy() {
+        let mut app = manual_app();
+        app.config.disk.partitioning = Partitioning::DualBoot;
+        assert_eq!(app.setting_status(2), SettingStatus::Attention);
+
+        app.config.disk.root_partition = Some("/dev/nvme0n1p2".into());
+        app.config.disk.efi_partition = Some("/dev/nvme0n1p1".into());
+        app.config.disk.efi_policy = EfiPolicy::Preserve;
+        assert_eq!(app.setting_status(2), SettingStatus::Ready);
+
+        app.config.system.firmware = FirmwareMode::Bios;
+        assert_eq!(app.setting_status(2), SettingStatus::Attention);
     }
 
     #[test]
