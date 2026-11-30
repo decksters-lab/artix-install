@@ -689,7 +689,10 @@ impl App {
     pub fn setting_status(&self, index: usize) -> SettingStatus {
         let disk = &self.config.disk;
         let target_selected = disk.target.as_ref().is_some_and(|target| {
-            self.hardware.disks.iter().any(|device| &device.path == target)
+            self.hardware
+                .disks
+                .iter()
+                .any(|device| &device.path == target)
         });
 
         match index {
@@ -697,9 +700,7 @@ impl App {
             2 if self.partitioning_needs_attention() => SettingStatus::Attention,
             4 if disk.swap.mode == SwapMode::None => SettingStatus::Optional,
             5 if !disk.encryption => SettingStatus::Optional,
-            6 if self.config.software.desktop_environments.is_empty() => {
-                SettingStatus::Optional
-            }
+            6 if self.config.software.desktop_environments.is_empty() => SettingStatus::Optional,
             14 if !self.config.software.multilib => SettingStatus::Optional,
             17 if !self.config.software.noctalia_greeter => SettingStatus::Optional,
             _ => SettingStatus::Ready,
@@ -721,8 +722,7 @@ impl App {
                 disk.root_partition.is_none()
                     || (self.config.system.firmware == FirmwareMode::Uefi
                         && disk.efi_partition.is_none())
-                    || (disk.swap.mode == SwapMode::Partition
-                        && disk.swap_partition.is_none())
+                    || (disk.swap.mode == SwapMode::Partition && disk.swap_partition.is_none())
             }
             Partitioning::DualBoot => {
                 self.config.system.firmware != FirmwareMode::Uefi
