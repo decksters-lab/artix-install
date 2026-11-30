@@ -32,7 +32,7 @@ pub fn run(config: InstallConfig, hardware: HardwareSnapshot) -> Result<()> {
         return Err(error).context("enter alternate screen");
     }
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = match Terminal::new(backend) {
+    let terminal = match Terminal::new(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
             let _ = disable_raw_mode();
@@ -40,17 +40,77 @@ pub fn run(config: InstallConfig, hardware: HardwareSnapshot) -> Result<()> {
             return Err(error).context("initialize terminal renderer");
         }
     };
+    let mut session = TerminalSession::new(terminal);
     let mut app = App::new(config, hardware);
-    let result = run_loop(&mut terminal, &mut app);
-    restore_terminal(&mut terminal)?;
-    result
+    let result = run_loop(session.terminal_mut(), &mut app);
+    let cleanup = session.restore();
+
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(run_error), Ok(())) => Err(run_error),
+        (Ok(()), Err(cleanup_error)) => Err(cleanup_error),
+        (Err(run_error), Err(cleanup_error)) => {
+            Err(run_error.context(format!("terminal cleanup also failed: {cleanup_error:#}")))
+        }
+    }
 }
 
-fn restore_terminal(terminal: &mut AppTerminal) -> Result<()> {
-    disable_raw_mode().context("disable raw terminal mode")?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen).context("leave alternate screen")?;
-    terminal.show_cursor().context("show terminal cursor")?;
-    Ok(())
+struct TerminalSession {
+    terminal: AppTerminal,
+    restored: bool,
+}
+
+impl TerminalSession {
+    fn new(terminal: AppTerminal) -> Self {
+        Self {
+            terminal,
+            restored: false,
+        }
+    }
+
+    fn terminal_mut(&mut self) -> &mut AppTerminal {
+        &mut self.terminal
+    }
+
+    fn restore(&mut self) -> Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+
+        self.restored = true;
+        let mut errors = Vec::new();
+
+        if let Err(error) = disable_raw_mode() {
+            errors.push(format!("disable raw terminal mode: {error}"));
+        }
+
+        if let Err(error) = execute!(self.terminal.backend_mut(), LeaveAlternateScreen) {
+            errors.push(format!("leave alternate screen: {error}"));
+        }
+
+        if let Err(error) = self.terminal.show_cursor() {
+            errors.push(format!("show terminal cursor: {error}"));
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "terminal restoration was incomplete: {}",
+                errors.join("; ")
+            ))
+        }
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        if !self.restored
+            && let Err(error) = self.restore()
+        {
+            eprintln!("AGSI: {error:#}");
+        }
+    }
 }
 
 fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
