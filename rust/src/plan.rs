@@ -84,6 +84,14 @@ pub fn format_plan(config: &InstallConfig) -> String {
         "Bootloader:        {}\n",
         config.software.bootloader
     ));
+    output.push_str(&format!(
+        "GRUB BootNext:     {}\n",
+        if config.software.grub_bootnext {
+            "enabled"
+        } else {
+            "disabled (default)"
+        }
+    ));
     output.push_str(&format!("Desktops / WMs:    {}\n", list_desktops(config)));
     output.push_str(&format!(
         "Kernels:            {}\n",
@@ -295,9 +303,9 @@ fn build_items(config: &InstallConfig) -> Vec<PlanItem> {
         });
     }
     items.push(PlanItem { title: "Configure networking, multilib and bootloader".into(),
-        detail: format!("Network: {}; multilib: {}; bootloader: {}. --configure-services enables selected Dinit service links offline (including greetd for COSMIC or Noctalia Greeter after configuration verification); --install-bootloader installs GRUB for UEFI only. OpenRC, runit, s6 service activation, zram setup, other bootloaders and BIOS boot remain pending.", config.software.network, config.software.multilib, config.software.bootloader), risk });
+        detail: format!("Network: {}; multilib: {}; bootloader: {}. --configure-services enables selected Dinit service links offline (including greetd for COSMIC or Noctalia Greeter after configuration verification); --install-bootloader installs GRUB for UEFI only. Dinit ZRAM uses Artix zramen with its matching service package and configured size; OpenRC/runit/s6 service activation, other bootloaders and BIOS boot remain pending.", config.software.network, config.software.multilib, config.software.bootloader), risk });
     items.push(PlanItem { title: "Verify boot and installed services".into(),
-        detail: "Future verification module: validate fstab, initramfs, kernel command line, bootloader entries, display manager and enabled services before offering reboot.".into(), risk });
+        detail: "The read-only --verify-install stage checks exact target mounts, UUID-based fstab, system identity, user/password/privilege policy, Dinit service links, kernel/initramfs and GRUB UEFI files. It does not reboot; firmware handoff and startup still require a VM boot test.".into(), risk });
     items
 }
 
@@ -378,6 +386,14 @@ mod tests {
         let policy = "automatic: preserve existing FAT filesystems; format only a blank EFI partition as FAT32";
         assert!(output.matches(policy).count() >= 2);
         assert!(!output.contains("EFI policy: preserve."));
+    }
+
+    #[test]
+    fn plan_reports_grub_bootnext_preference() {
+        let mut config = InstallConfig::default();
+        assert!(format_plan(&config).contains("GRUB BootNext:     disabled (default)"));
+        config.software.grub_bootnext = true;
+        assert!(format_plan(&config).contains("GRUB BootNext:     enabled"));
     }
 
     #[test]

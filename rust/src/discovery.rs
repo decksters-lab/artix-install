@@ -636,9 +636,9 @@ fn parse_proc_swaps_verified(contents: &str) -> (Vec<PathBuf>, bool) {
     for line in lines {
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() != 5
-            || !fields[2].parse::<u64>().is_ok()
-            || !fields[3].parse::<u64>().is_ok()
-            || !fields[4].parse::<i32>().is_ok()
+            || fields[2].parse::<u64>().is_err()
+            || fields[3].parse::<u64>().is_err()
+            || fields[4].parse::<i32>().is_err()
         {
             verified = false;
             continue;

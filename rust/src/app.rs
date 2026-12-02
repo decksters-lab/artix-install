@@ -8,7 +8,7 @@ use crate::config::{
 };
 use crate::discovery::{BlockPartition, HardwareSnapshot};
 
-pub const SETTING_COUNT: usize = 18;
+pub const SETTING_COUNT: usize = 19;
 pub const DESKTOP_CHOICES: [Desktop; 20] = [
     Desktop::Plasma,
     Desktop::Xfce,
@@ -525,6 +525,7 @@ impl App {
                 );
             }
             17 => self.config.software.noctalia_greeter = !self.config.software.noctalia_greeter,
+            18 => self.config.software.grub_bootnext = !self.config.software.grub_bootnext,
             _ => {}
         }
         if self.config.system.firmware == FirmwareMode::Bios {
@@ -643,6 +644,7 @@ impl App {
             15 => "Firmware",
             16 => "EFI policy",
             17 => "Noctalia greeter",
+            18 => "GRUB BootNext entries",
             _ => "Unknown",
         }
     }
@@ -681,6 +683,7 @@ impl App {
             15 => self.config.system.firmware.to_string(),
             16 => self.config.disk.efi_policy.to_string(),
             17 => bool_label(self.config.software.noctalia_greeter),
+            18 => bool_label(self.config.software.grub_bootnext),
             _ => String::new(),
         }
     }
@@ -804,6 +807,9 @@ impl App {
             17 => {
                 "Optional greetd-based Noctalia Greeter; selected independently of the desktop/WM."
             }
+            18 => {
+                "Show one-time UEFI firmware BootNext shortcuts in GRUB. Disabled by default; this does not disable firmware BootNext itself. Applies only to UEFI with GRUB."
+            }
             _ => "",
         }
     }
@@ -880,7 +886,7 @@ impl App {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            5 | 14 | 17 => vec!["Off".into(), "On".into()],
+            5 | 14 | 17 | 18 => vec!["Off".into(), "On".into()],
             8 => vec!["intel", "amd", "other"]
                 .into_iter()
                 .map(str::to_owned)
@@ -925,7 +931,7 @@ impl App {
         values
             .into_iter()
             .map(|value| {
-                let selected = if matches!(self.selected, 5 | 14 | 17) {
+                let selected = if matches!(self.selected, 5 | 14 | 17 | 18) {
                     (value == "On") == (current == "enabled")
                 } else {
                     current.starts_with(&value)
@@ -1060,6 +1066,21 @@ mod tests {
     use super::*;
     use crate::discovery::{BlockDevice, BlockPartition};
     use std::fs;
+
+    #[test]
+    fn grub_bootnext_preference_is_off_by_default_and_user_selectable() {
+        let mut app = App::new(InstallConfig::default(), sample_hardware());
+        assert_eq!(app.setting_label(18), "GRUB BootNext entries");
+        assert_eq!(app.setting_value(18), "Disabled");
+        app.selected = 18;
+        assert_eq!(
+            app.single_options(),
+            vec![("Off".to_owned(), true), ("On".to_owned(), false)]
+        );
+        app.adjust(1);
+        assert!(app.config.software.grub_bootnext);
+        assert_eq!(app.setting_value(18), "Enabled");
+    }
 
     #[test]
     fn cosmalia_is_hidden_when_init_is_not_dinit() {
