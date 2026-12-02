@@ -12,6 +12,7 @@ mod preflight;
 mod service_config;
 mod storage;
 mod system_config;
+mod theme;
 mod tui;
 mod user_config;
 mod verify_install;

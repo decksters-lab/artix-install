@@ -195,6 +195,9 @@ pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<
     for name in &plan.greeter_packages {
         add(name);
     }
+    for name in &plan.theme_packages {
+        add(name);
+    }
     for name in &plan.user_service_packages {
         add(name);
     }

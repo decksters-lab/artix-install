@@ -48,6 +48,7 @@ pub struct PackagePlan {
     pub gpu_packages: Vec<&'static str>,
     pub init_packages: Vec<&'static str>,
     pub greeter_packages: Vec<&'static str>,
+    pub theme_packages: Vec<&'static str>,
     pub user_service_packages: Vec<&'static str>,
     pub storage_packages: Vec<&'static str>,
     pub bootloader_packages: Vec<&'static str>,
@@ -357,6 +358,14 @@ pub fn build_package_plan(config: &InstallConfig) -> PackagePlan {
         gpu_packages,
         init_packages,
         greeter_packages,
+        theme_packages: if config.software.artix_theme {
+            crate::theme::packages(
+                &config.software.desktop_environments,
+                config.software.noctalia_greeter,
+            )
+        } else {
+            Vec::new()
+        },
         user_service_packages,
         storage_packages,
         bootloader_packages,
@@ -918,5 +927,45 @@ mod tests {
             PackageSource::LiveRepositoryChoice
         );
         assert_eq!(plan.desktop_recipes[4].source, PackageSource::ArtixGalaxy);
+    }
+
+    #[test]
+    fn theme_packages_are_empty_unless_the_artix_theme_is_selected() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Plasma);
+        assert!(build_package_plan(&config).theme_packages.is_empty());
+    }
+
+    #[test]
+    fn artix_theme_adds_the_presets_for_the_selected_desktops() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Xfce);
+        config.software.artix_theme = true;
+        assert_eq!(
+            build_package_plan(&config).theme_packages,
+            [
+                "artix-backgrounds",
+                "artix-desktop-presets",
+                "artix-gtk-presets"
+            ]
+        );
+    }
+
+    #[test]
+    fn artix_theme_skips_the_sddm_theme_when_noctalia_greeter_owns_login() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Plasma);
+        config.software.artix_theme = true;
+        assert!(
+            build_package_plan(&config)
+                .theme_packages
+                .contains(&"artix-sddm-theme")
+        );
+        config.software.noctalia_greeter = true;
+        assert!(
+            !build_package_plan(&config)
+                .theme_packages
+                .contains(&"artix-sddm-theme")
+        );
     }
 }

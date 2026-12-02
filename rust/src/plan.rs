@@ -92,6 +92,14 @@ pub fn format_plan(config: &InstallConfig) -> String {
             "disabled (default)"
         }
     ));
+    output.push_str(&format!(
+        "Artix theme:       {}\n",
+        if config.software.artix_theme {
+            "enabled (theme and wallpaper packages for MATE, XFCE, LXQt, Plasma, Cinnamon)"
+        } else {
+            "disabled (base look, default)"
+        }
+    ));
     output.push_str(&format!("Desktops / WMs:    {}\n", list_desktops(config)));
     output.push_str(&format!(
         "Kernels:            {}\n",
@@ -125,7 +133,7 @@ pub fn format_plan(config: &InstallConfig) -> String {
     output.push_str("\nPACKAGE PLAN PREVIEW\n--------------------\n");
     let package_plan = crate::packages::build_package_plan(config);
     output.push_str(&format!(
-        "Base packages: {}\nKernel packages: {}\nInit packages: {}\nGreeter packages: {}\nUser service packages: {}\nStorage packages: {}\nBootloader packages: {}\nNetwork: {}\nPrivilege: {}\n",
+        "Base packages: {}\nKernel packages: {}\nInit packages: {}\nGreeter packages: {}\nTheme packages: {}\nUser service packages: {}\nStorage packages: {}\nBootloader packages: {}\nNetwork: {}\nPrivilege: {}\n",
         package_plan.base_packages.join(" "),
         package_plan.kernel_packages.join(" "),
         package_plan.init_packages.join(" "),
@@ -133,6 +141,11 @@ pub fn format_plan(config: &InstallConfig) -> String {
             "none".to_owned()
         } else {
             package_plan.greeter_packages.join(" ")
+        },
+        if package_plan.theme_packages.is_empty() {
+            "none (base look)".to_owned()
+        } else {
+            package_plan.theme_packages.join(" ")
         },
         if package_plan.user_service_packages.is_empty() {
             "none".to_owned()
@@ -394,6 +407,23 @@ mod tests {
         assert!(format_plan(&config).contains("GRUB BootNext:     disabled (default)"));
         config.software.grub_bootnext = true;
         assert!(format_plan(&config).contains("GRUB BootNext:     enabled"));
+    }
+
+    #[test]
+    fn plan_reports_artix_theme_choice_and_packages() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments = vec![Desktop::Mate];
+        let base = format_plan(&config);
+        assert!(base.contains("Artix theme:       disabled (base look, default)"));
+        assert!(base.contains("Theme packages: none (base look)"));
+        config.software.artix_theme = true;
+        let themed = format_plan(&config);
+        assert!(themed.contains("Artix theme:       enabled"));
+        assert!(
+            themed.contains(
+                "Theme packages: artix-backgrounds artix-desktop-presets artix-gtk-presets"
+            )
+        );
     }
 
     #[test]

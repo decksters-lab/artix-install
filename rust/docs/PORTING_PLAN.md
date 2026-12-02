@@ -14,6 +14,7 @@ The Rust application must grow beside the current 13-step Bash installer until f
 | `init` | dinit, OpenRC, runit and s6 package/service mappings |
 | `kernel` | linux fallback plus LTS, Zen, LQX and CachyOS kernel handling |
 | `desktop` | Multi-select desktops/WMs, package dependency sets and display-manager priority |
+| `theme` | Optional Artix theme/wallpaper package sets per desktop family (GTK presets, Qt presets, Plasma splash/SDDM); base look by default |
 | `bootloader` | GRUB2, Limine and rEFInd configuration, firmware and kernel command-line validation |
 | `network` | NetworkManager, iwd and dhcpcd setup |
 | `user` | Users, doas, sudo (individually or together), and userspawn/turnstile init-specific setup |

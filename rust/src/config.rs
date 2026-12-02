@@ -89,6 +89,10 @@ pub struct SoftwareConfig {
     pub grub_bootnext: bool,
     pub multilib: bool,
     pub noctalia_greeter: bool,
+    /// Install Artix's theme and wallpaper packages for the selected desktops
+    /// that have them. Off keeps the plain upstream ("base") desktop look.
+    #[serde(default)]
+    pub artix_theme: bool,
 }
 
 macro_rules! string_enum {
@@ -187,6 +191,7 @@ impl Default for InstallConfig {
                 bootloader: Bootloader::Grub,
                 network: NetworkStack::NetworkManager,
                 grub_bootnext: false,
+                artix_theme: false,
                 multilib: false,
                 noctalia_greeter: false,
             },
@@ -493,6 +498,18 @@ impl InstallConfig {
         {
             issues.push(
                 "SwayFX and Umbriel require conflicting scenefx versions; select only one".into(),
+            );
+        }
+        if self.software.artix_theme
+            && !self
+                .software
+                .desktop_environments
+                .iter()
+                .copied()
+                .any(crate::theme::has_artix_theme)
+        {
+            issues.push(
+                "the Artix theme needs at least one of MATE, XFCE, LXQt, Plasma or Cinnamon".into(),
             );
         }
         if issues.is_empty() {
@@ -950,5 +967,36 @@ mod tests {
             let config: InstallConfig = toml::from_str(profile).expect("parse profile");
             assert!(config.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn artix_theme_defaults_to_off_for_older_profiles() {
+        let serialized = toml::to_string(&InstallConfig::default()).unwrap();
+        let older_profile = serialized.replace("artix_theme = false\n", "");
+        let loaded: InstallConfig = toml::from_str(&older_profile).unwrap();
+        assert!(!loaded.software.artix_theme);
+    }
+
+    #[test]
+    fn artix_theme_needs_a_desktop_that_has_one() {
+        let mut config = InstallConfig::default();
+        config.software.artix_theme = true;
+        config.software.desktop_environments = vec![Desktop::Hyprland];
+        let issues = config.validate().unwrap_err();
+        assert!(issues.iter().any(|issue| issue.contains("Artix theme")));
+
+        config.software.desktop_environments.clear();
+        assert!(config.validate().is_err());
+
+        config.software.desktop_environments = vec![Desktop::Hyprland, Desktop::Mate];
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn base_look_is_valid_with_any_desktop() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments = vec![Desktop::Hyprland];
+        assert!(!config.software.artix_theme);
+        assert!(config.validate().is_ok());
     }
 }

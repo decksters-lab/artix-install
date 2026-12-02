@@ -172,6 +172,7 @@ fn package_source(name: &str) -> PackageSource {
         "zramen" | "zramen-dinit" | "zramen-openrc" | "zramen-runit" | "zramen-s6" => {
             PackageSource::ArtixGalaxy
         }
+        _ if crate::theme::GALAXY_PACKAGES.contains(&name) => PackageSource::ArtixGalaxy,
         _ => PackageSource::Artix,
     }
 }
@@ -273,6 +274,12 @@ where
                 false,
             ),
         );
+    }
+
+    for name in &plan.theme_packages {
+        packages
+            .entry((*name).to_owned())
+            .or_insert((package_source(name), false));
     }
 
     for name in &plan.optional_service_packages {
@@ -720,6 +727,40 @@ mod tests {
                 .checks
                 .iter()
                 .any(|item| item.name == "turnstile-dinit")
+        );
+    }
+
+    #[test]
+    fn artix_theme_packages_are_checked_and_presets_use_galaxy() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Plasma);
+        config.software.artix_theme = true;
+        let report = mock_pacman(&config).unwrap();
+        for name in [
+            "artix-backgrounds",
+            "artix-desktop-presets",
+            "artix-qt-presets",
+            "artix-plasma-splash",
+            "artix-sddm-theme",
+        ] {
+            assert!(
+                report.checks.iter().any(|item| item.name == name),
+                "{name} should be checked"
+            );
+        }
+        assert_eq!(
+            repository_target("artix-qt-presets", package_source("artix-qt-presets")),
+            "galaxy/artix-qt-presets"
+        );
+        assert_eq!(package_source("artix-backgrounds"), PackageSource::Artix);
+
+        config.software.artix_theme = false;
+        let report = mock_pacman(&config).unwrap();
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|item| item.name.starts_with("artix-"))
         );
     }
 
