@@ -11,6 +11,7 @@ pub enum PackageSource {
     Artix,
     ArchExtra,
     ArtixGalaxy,
+    EnabledRepositories,
     LiveRepositoryChoice,
     ExternalBuild,
 }
@@ -21,6 +22,7 @@ impl std::fmt::Display for PackageSource {
             Self::Artix => "Artix repositories",
             Self::ArchExtra => "Arch [extra] (must be enabled and checked)",
             Self::ArtixGalaxy => "Artix [galaxy] (must be enabled and checked)",
+            Self::EnabledRepositories => "currently enabled repositories",
             Self::LiveRepositoryChoice => {
                 "live repository choice required (Arch [extra] or CachyOS)"
             }
@@ -45,6 +47,7 @@ pub struct PackagePlan {
     pub microcode_packages: Vec<&'static str>,
     pub gpu_packages: Vec<&'static str>,
     pub init_packages: Vec<&'static str>,
+    pub greeter_packages: Vec<&'static str>,
     pub user_service_packages: Vec<&'static str>,
     pub storage_packages: Vec<&'static str>,
     pub bootloader_packages: Vec<&'static str>,
@@ -64,17 +67,44 @@ pub fn build_package_plan(config: &InstallConfig) -> PackagePlan {
         InitSystem::Runit => vec!["runit", "elogind-runit", "dbus-runit"],
         InitSystem::S6 => vec!["s6-base", "elogind-s6", "dbus-s6"],
     };
+    let wants_greetd = config.software.noctalia_greeter
+        || config
+            .software
+            .desktop_environments
+            .contains(&Desktop::Cosmic);
+    let greeter_packages = if wants_greetd {
+        let mut packages = vec!["greetd"];
+        if config.software.noctalia_greeter {
+            packages.push("noctalia-greeter");
+        }
+        match config.system.init_system {
+            InitSystem::Dinit => packages.push("greetd-dinit"),
+            InitSystem::OpenRc => packages.push("greetd-openrc"),
+            InitSystem::Runit => packages.push("greetd-runit"),
+            InitSystem::S6 => {}
+        }
+        packages
+    } else {
+        Vec::new()
+    };
     let user_service_packages = match (config.system.init_system, config.system.user_services) {
         (InitSystem::Dinit, UserServices::Userspawn) => vec!["userspawn", "userspawn-dinit"],
         (InitSystem::Dinit, UserServices::Turnstile) => vec!["turnstile", "turnstile-dinit"],
         (InitSystem::OpenRc, UserServices::Turnstile) => vec!["turnstile", "turnstile-openrc"],
         (InitSystem::Runit, UserServices::Userspawn) => vec!["userspawn", "userspawn-runit"],
+        (InitSystem::S6, UserServices::Userspawn) => vec!["userspawn"],
         _ => Vec::new(),
     };
     let mut deferred = vec![
         "Package names and availability must be checked against the selected live Artix repositories before installation.".to_owned(),
         "Init-specific service packages and activation scripts require per-package repository checks; a base package name alone does not guarantee its service integration package exists.".to_owned(),
     ];
+    if wants_greetd && config.system.init_system != InitSystem::Dinit {
+        deferred.push(format!(
+            "greetd service activation for {} is not implemented yet; base installation is blocked to avoid an unbootable display-manager configuration.",
+            config.system.init_system
+        ));
+    }
     let mut kernel_packages = Vec::new();
     let mut kernel_notes = Vec::new();
     for (index, kernel) in config.software.kernels.iter().enumerate() {
@@ -317,6 +347,7 @@ pub fn build_package_plan(config: &InstallConfig) -> PackagePlan {
         microcode_packages,
         gpu_packages,
         init_packages,
+        greeter_packages,
         user_service_packages,
         storage_packages,
         bootloader_packages,
@@ -529,6 +560,54 @@ mod tests {
     }
 
     #[test]
+    fn noctalia_greeter_adds_greetd_and_init_integration_packages() {
+        let mut config = InstallConfig::default();
+        config.software.noctalia_greeter = true;
+        assert_eq!(
+            build_package_plan(&config).greeter_packages,
+            ["greetd", "noctalia-greeter", "greetd-dinit"]
+        );
+
+        config.system.init_system = InitSystem::OpenRc;
+        assert_eq!(
+            build_package_plan(&config).greeter_packages,
+            ["greetd", "noctalia-greeter", "greetd-openrc"]
+        );
+
+        config.system.init_system = InitSystem::Runit;
+        assert_eq!(
+            build_package_plan(&config).greeter_packages,
+            ["greetd", "noctalia-greeter", "greetd-runit"]
+        );
+
+        config.system.init_system = InitSystem::S6;
+        assert_eq!(
+            build_package_plan(&config).greeter_packages,
+            ["greetd", "noctalia-greeter"]
+        );
+        assert!(
+            build_package_plan(&config)
+                .deferred
+                .iter()
+                .any(|note| note.contains("greetd service activation"))
+        );
+    }
+
+    #[test]
+    fn cosmic_keeps_its_greetd_integration_without_forcing_noctalia_greeter() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Cosmic);
+        let packages = build_package_plan(&config).greeter_packages;
+        assert!(packages.contains(&"greetd"));
+        assert!(packages.contains(&"greetd-dinit"));
+        assert!(!packages.contains(&"noctalia-greeter"));
+
+        config.software.noctalia_greeter = true;
+        let packages = build_package_plan(&config).greeter_packages;
+        assert!(packages.contains(&"noctalia-greeter"));
+    }
+
+    #[test]
     fn user_service_packages_follow_each_supported_init_system() {
         use crate::config::UserServices;
 
@@ -561,8 +640,11 @@ mod tests {
         );
 
         config.system.init_system = InitSystem::S6;
-        config.system.user_services = UserServices::Manual;
-        assert!(build_package_plan(&config).user_service_packages.is_empty());
+        config.system.user_services = UserServices::Userspawn;
+        assert_eq!(
+            build_package_plan(&config).user_service_packages,
+            ["userspawn"]
+        );
     }
 
     #[test]

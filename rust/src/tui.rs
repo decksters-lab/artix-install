@@ -1,4 +1,7 @@
-use std::{io::{self, Stdout}, path::Path};
+use std::{
+    io::{self, Stdout},
+    path::Path,
+};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -281,48 +284,110 @@ fn run_install_readiness(app: &mut App) {
 }
 
 fn render_install_review(frame: &mut Frame<'_>, app: &App) {
+    let area = frame.area();
+    let full_layout = area.height >= 12 && area.width >= 48;
+    let medium_layout = area.height >= 7;
+    let show_header = full_layout;
+
+    let footer_height = if full_layout {
+        3
+    } else if medium_layout && area.width >= 32 {
+        2
+    } else if area.height >= 5 {
+        1
+    } else {
+        0
+    };
+
+    let mut constraints = Vec::new();
+    if show_header {
+        constraints.push(Constraint::Length(3));
+    }
+    constraints.push(Constraint::Min(1));
+    if footer_height > 0 {
+        constraints.push(Constraint::Length(footer_height));
+    }
+
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(5),
-            Constraint::Length(3),
-        ])
-        .split(frame.area());
+        .constraints(constraints)
+        .split(area);
 
-    let header = Paragraph::new("ARTIX GRANULAR SYSTEM INSTALLER  /  INSTALLATION READINESS")
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan)),
-        );
-    frame.render_widget(header, sections[0]);
+    let mut section_index = 0;
+
+    if show_header {
+        let header = Paragraph::new("ARTIX GRANULAR SYSTEM INSTALLER  /  INSTALLATION READINESS")
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Cyan)),
+            );
+        frame.render_widget(header, sections[section_index]);
+        section_index += 1;
+    }
+
+    let report_area = sections[section_index];
+    let report_title = if area.width >= 42 {
+        " Read-only checks — ↑/↓ to scroll "
+    } else if area.width >= 20 {
+        " Readiness "
+    } else {
+        ""
+    };
 
     let report = Paragraph::new(app.install_review.as_str())
         .block(
             Block::default()
-                .title(" Read-only checks — ↑/↓ to scroll ")
-                .borders(Borders::ALL)
+                .title(report_title)
+                .borders(if area.height >= 4 {
+                    Borders::ALL
+                } else {
+                    Borders::NONE
+                })
                 .border_style(Style::default().fg(Color::Blue)),
         )
         .wrap(Wrap { trim: false })
         .scroll((app.review_scroll, 0));
-    frame.render_widget(report, sections[1]);
+    frame.render_widget(report, report_area);
+    section_index += 1;
 
-    let footer = Paragraph::new(vec![
-        Line::from(vec![
-            keycap("↑/↓"),
-            Span::raw(" Scroll  "),
-            keycap("Esc / I / Q"),
-            Span::raw(" Return to configuration"),
-        ]),
-        Line::from(Span::styled(
-            app.status.as_str(),
-            Style::default().fg(Color::Yellow),
-        )),
-    ])
-    .block(Block::default().borders(Borders::ALL));
-    frame.render_widget(footer, sections[2]);
+    if footer_height > 0 {
+        let instructions = if area.width < 24 {
+            "Esc/I/Q: back"
+        } else if area.width < 42 {
+            "↑/↓ scroll | Esc/I/Q back"
+        } else {
+            "↑/↓ Scroll  |  Esc / I / Q Return to configuration"
+        };
+
+        let footer = if full_layout {
+            Paragraph::new(vec![
+                Line::from(vec![
+                    keycap("↑/↓"),
+                    Span::raw(" Scroll  "),
+                    keycap("Esc / I / Q"),
+                    Span::raw(" Return to configuration"),
+                ]),
+                Line::from(Span::styled(
+                    app.status.as_str(),
+                    Style::default().fg(Color::Yellow),
+                )),
+            ])
+            .block(Block::default().borders(Borders::ALL))
+        } else if footer_height == 2 {
+            Paragraph::new(vec![
+                Line::from(instructions),
+                Line::from(Span::styled(
+                    app.status.as_str(),
+                    Style::default().fg(Color::Yellow),
+                )),
+            ])
+        } else {
+            Paragraph::new(instructions)
+        };
+
+        frame.render_widget(footer, sections[section_index]);
+    }
 }
 
 fn render(frame: &mut Frame<'_>, app: &App) {

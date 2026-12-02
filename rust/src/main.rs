@@ -3,6 +3,7 @@ mod base_install;
 mod bootloader;
 mod config;
 mod discovery;
+mod greeter_config;
 mod package_check;
 mod packages;
 mod partition;
@@ -166,6 +167,18 @@ struct Args {
         ]
     )]
     configure_services: bool,
+    /// Configure the installed target's greetd default session for Noctalia Greeter.
+    #[arg(
+        long,
+        requires = "config",
+        conflicts_with_all = [
+            "plan", "validate", "hardware", "preflight", "check_packages", "write_default",
+            "apply_partition_table", "format_root", "prepare_efi", "mount_target",
+            "generate_fstab", "install_base", "configure_system", "configure_user",
+            "configure_services", "install_bootloader"
+        ]
+    )]
+    configure_greeter: bool,
     /// Install and configure GRUB for the verified UEFI target.
     #[arg(
         long,
@@ -238,6 +251,14 @@ fn run() -> Result<()> {
             bail!("--configure-services requires an explicit --config file");
         }
         let result = service_config::configure_services(&config)?;
+        println!("{result}");
+        return Ok(());
+    }
+    if args.configure_greeter {
+        if !has_explicit_config {
+            bail!("--configure-greeter requires an explicit --config file");
+        }
+        let result = greeter_config::configure_greeter(&config)?;
         println!("{result}");
         return Ok(());
     }

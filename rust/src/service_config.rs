@@ -92,6 +92,10 @@ pub fn configure_services(config: &InstallConfig) -> Result<String> {
     verify_mount("/mnt", &root)?;
     verify_mount("/mnt/boot", &efi)?;
 
+    if config.software.noctalia_greeter {
+        verify_noctalia_greeter_config()?;
+    }
+
     let etc = Path::new(TARGET).join("etc");
     verify_real_directory(&etc)?;
     if !etc.join("fstab").is_file() || !etc.join("hostname").is_file() {
@@ -214,8 +218,41 @@ pub fn configure_services(config: &InstallConfig) -> Result<String> {
     ))
 }
 
+fn verify_noctalia_greeter_config() -> Result<()> {
+    let path = Path::new(TARGET).join("etc/greetd/config.toml");
+    let contents = fs::read_to_string(&path)
+        .with_context(|| format!("read {} before enabling greetd", path.display()))?;
+    let document: toml::Value =
+        toml::from_str(&contents).context("installed greetd config.toml is not valid TOML")?;
+    let command = document
+        .get("default_session")
+        .and_then(toml::Value::as_table)
+        .and_then(|session| session.get("command"))
+        .and_then(toml::Value::as_str)
+        .context("greetd [default_session].command is missing")?;
+    let executable = command.split_whitespace().next().unwrap_or_default();
+    if Path::new(executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        != Some("noctalia-greeter-session")
+    {
+        bail!(
+            "Noctalia Greeter is selected, but installed greetd config launches '{command}'; run --configure-greeter before enabling greetd"
+        );
+    }
+    Ok(())
+}
+
 fn selected_services(config: &InstallConfig) -> Result<Vec<String>> {
     let mut services = vec!["dbus".to_owned(), "elogind".to_owned()];
+    if config.software.noctalia_greeter
+        || config
+            .software
+            .desktop_environments
+            .contains(&Desktop::Cosmic)
+    {
+        services.push("greetd".to_owned());
+    }
     services.push(
         match config.software.network {
             NetworkStack::Dhcpcd => "dhcpcd",
@@ -435,6 +472,28 @@ mod tests {
             selected_services(&config)
                 .unwrap()
                 .contains(&"turnstiled".to_owned())
+        );
+    }
+
+    #[test]
+    fn noctalia_greeter_enables_greetd_service() {
+        let mut config = InstallConfig::default();
+        config.software.noctalia_greeter = true;
+        assert!(
+            selected_services(&config)
+                .unwrap()
+                .contains(&"greetd".to_owned())
+        );
+    }
+
+    #[test]
+    fn cosmic_enables_greetd_service() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Cosmic);
+        assert!(
+            selected_services(&config)
+                .unwrap()
+                .contains(&"greetd".to_owned())
         );
     }
 

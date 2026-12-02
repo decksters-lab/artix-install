@@ -117,10 +117,15 @@ pub fn format_plan(config: &InstallConfig) -> String {
     output.push_str("\nPACKAGE PLAN PREVIEW\n--------------------\n");
     let package_plan = crate::packages::build_package_plan(config);
     output.push_str(&format!(
-        "Base packages: {}\nKernel packages: {}\nInit packages: {}\nUser service packages: {}\nStorage packages: {}\nBootloader packages: {}\nNetwork: {}\nPrivilege: {}\n",
+        "Base packages: {}\nKernel packages: {}\nInit packages: {}\nGreeter packages: {}\nUser service packages: {}\nStorage packages: {}\nBootloader packages: {}\nNetwork: {}\nPrivilege: {}\n",
         package_plan.base_packages.join(" "),
         package_plan.kernel_packages.join(" "),
         package_plan.init_packages.join(" "),
+        if package_plan.greeter_packages.is_empty() {
+            "none".to_owned()
+        } else {
+            package_plan.greeter_packages.join(" ")
+        },
         if package_plan.user_service_packages.is_empty() {
             "none".to_owned()
         } else {
@@ -282,8 +287,15 @@ fn build_items(config: &InstallConfig) -> Vec<PlanItem> {
         detail: format!("The guarded --configure-system stage writes hostname {}, locale {}, timezone {}, and keyboard {} after mount verification. The separate --configure-user stage creates {}, prompts for its password through passwd (never stores it in TOML or argv), and configures {} wheel access. User-service handling remains a separate stage: {}.", config.system.hostname, config.system.locale, config.system.timezone, config.system.keyboard_layout, config.system.username, config.system.privilege_escalation, user_services_detail(config)), risk });
     items.push(PlanItem { title: "Install kernels, graphics and desktop packages".into(),
         detail: format!("Kernels: {}; CPU: {}; GPU: {}; desktops: {}. {} Optional package availability must be checked against live repositories.", config.software.kernels.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "), config.software.cpu_vendor, config.software.gpu, list_desktops(config), desktop_details(config)), risk });
+    if config.software.noctalia_greeter {
+        items.push(PlanItem {
+            title: "Configure Noctalia Greeter".into(),
+            detail: "The package plan checks greetd, Noctalia Greeter and the selected init integration against enabled repositories. --configure-greeter merges the Noctalia session into the installed greetd config, preserves the existing greeter account and other TOML settings, backs up the previous file, and initializes Noctalia state. Dinit activation is supported; other init-system activation remains pending and blocks base installation for this selection.".into(),
+            risk,
+        });
+    }
     items.push(PlanItem { title: "Configure networking, multilib and bootloader".into(),
-        detail: format!("Network: {}; multilib: {}; bootloader: {}. --configure-services enables selected Dinit service links offline; --install-bootloader installs GRUB for UEFI only. OpenRC, runit, s6, zram setup, other bootloaders and BIOS boot remain pending.", config.software.network, config.software.multilib, config.software.bootloader), risk });
+        detail: format!("Network: {}; multilib: {}; bootloader: {}. --configure-services enables selected Dinit service links offline (including greetd for COSMIC or Noctalia Greeter after configuration verification); --install-bootloader installs GRUB for UEFI only. OpenRC, runit, s6 service activation, zram setup, other bootloaders and BIOS boot remain pending.", config.software.network, config.software.multilib, config.software.bootloader), risk });
     items.push(PlanItem { title: "Verify boot and installed services".into(),
         detail: "Future verification module: validate fstab, initramfs, kernel command line, bootloader entries, display manager and enabled services before offering reboot.".into(), risk });
     items
@@ -308,8 +320,11 @@ fn user_services_detail(config: &InstallConfig) -> &'static str {
         (InitSystem::Runit, UserServices::Userspawn) => {
             "install userspawn-runit; verify the live repository before installation"
         }
+        (InitSystem::S6, UserServices::Userspawn) => {
+            "install userspawn; Artix leaves s6 user-service setup and enablement to the user, so configure the s6 integration manually"
+        }
         (InitSystem::S6, UserServices::Manual) => {
-            "manual user-managed setup; do not assume Turnstile or configure it automatically"
+            "manual user-managed setup; no userspawn package is selected and service setup/enablement remains the user's responsibility"
         }
         _ => "invalid init/user-service combination; configuration validation must block this plan",
     }
@@ -410,13 +425,13 @@ mod tests {
     }
 
     #[test]
-    fn s6_plan_leaves_user_services_to_the_user() {
+    fn s6_userspawn_plan_leaves_service_setup_to_the_user() {
         let mut config = InstallConfig::default();
         config.system.init_system = crate::config::InitSystem::S6;
-        config.system.user_services = crate::config::UserServices::Manual;
+        config.system.user_services = crate::config::UserServices::Userspawn;
         let output = format_plan(&config);
-        assert!(output.contains("manual user-managed setup"));
-        assert!(output.contains("do not assume Turnstile"));
+        assert!(output.contains("install userspawn"));
+        assert!(output.contains("setup and enablement to the user"));
     }
 
     #[test]

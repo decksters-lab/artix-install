@@ -1,8 +1,4 @@
-use std::{
-    fs::OpenOptions,
-    io::Write,
-    path::Path,
-};
+use std::{fs::OpenOptions, io::Write, path::Path};
 
 use anyhow::{Context, Result};
 
@@ -76,6 +72,7 @@ pub struct App {
     pub show_install_review: bool,
     pub install_review: String,
     pub review_scroll: u16,
+    reviewed_settings: [bool; SETTING_COUNT],
 }
 
 impl App {
@@ -98,6 +95,7 @@ impl App {
             show_install_review: false,
             install_review: String::new(),
             review_scroll: 0,
+            reviewed_settings: [false; SETTING_COUNT],
         }
     }
 
@@ -141,6 +139,7 @@ impl App {
             self.selected_partition = 0;
         }
         self.config.disk.target = Some(disk.path.clone());
+        self.reviewed_settings[1] = true;
         self.status = if target_changed {
             format!(
                 "Selected {}. Cleared previous partition assignments because the target changed. Selection only updates the plan.",
@@ -531,6 +530,7 @@ impl App {
         if self.config.system.firmware == FirmwareMode::Bios {
             self.config.software.bootloader = Bootloader::Grub;
         }
+        self.reviewed_settings[self.selected] = true;
         self.status = format!(
             "{}: {}",
             self.setting_label(self.selected),
@@ -593,15 +593,6 @@ impl App {
                     }
                     self.config.software.desktop_environments.push(choice);
                 }
-                if self.config.software.desktop_environments.is_empty()
-                    || self
-                        .config
-                        .software
-                        .desktop_environments
-                        .contains(&Desktop::Cosmic)
-                {
-                    self.config.software.noctalia_greeter = false;
-                }
             }
             7 => {
                 let choice = KERNEL_CHOICES[self.multi_cursor];
@@ -624,6 +615,7 @@ impl App {
             }
             _ => return,
         }
+        self.reviewed_settings[self.selected] = true;
         self.status = format!(
             "{}: {}",
             self.setting_label(self.selected),
@@ -707,15 +699,18 @@ impl App {
                 .any(|device| &device.path == target)
         });
 
-        match index {
-            1 if !target_selected => SettingStatus::Attention,
-            2 if self.partitioning_needs_attention() => SettingStatus::Attention,
-            4 if disk.swap.mode == SwapMode::None => SettingStatus::Optional,
-            5 if !disk.encryption => SettingStatus::Optional,
-            6 if self.config.software.desktop_environments.is_empty() => SettingStatus::Optional,
-            14 if !self.config.software.multilib => SettingStatus::Optional,
-            17 if !self.config.software.noctalia_greeter => SettingStatus::Optional,
-            _ => SettingStatus::Ready,
+        let needs_attention = match index {
+            1 => !target_selected,
+            2 => self.partitioning_needs_attention(),
+            _ => false,
+        };
+
+        if needs_attention {
+            SettingStatus::Attention
+        } else if self.reviewed_settings.get(index).copied().unwrap_or(false) {
+            SettingStatus::Ready
+        } else {
+            SettingStatus::Optional
         }
     }
 
@@ -798,7 +793,7 @@ impl App {
                 "Choose doas, sudo, or both. Selecting both installs both tools; the final system setup will configure each safely."
             }
             12 => {
-                "Init-specific user services: Dinit userspawn-dinit or Turnstile; OpenRC native (0.62+, PAM/XDG_RUNTIME_DIR) or Turnstile; runit userspawn-runit; s6 manual."
+                "Init-specific user services: Dinit userspawn-dinit or Turnstile; OpenRC native (0.62+, PAM/XDG_RUNTIME_DIR) or Turnstile; runit userspawn-runit; s6 userspawn (service setup/enabling is manual)."
             }
             13 => "Choose dhcpcd, iwd or NetworkManager.",
             14 => "Enable multilib for Steam, Wine and 32-bit applications.",
@@ -807,7 +802,7 @@ impl App {
                 "Preserve is the safe default. Formatting an EFI partition can destroy another OS boot files."
             }
             17 => {
-                "Optional noctalia-greeter; availability must be checked against live package repositories."
+                "Optional greetd-based Noctalia Greeter; selected independently of the desktop/WM."
             }
             _ => "",
         }
@@ -846,6 +841,7 @@ impl App {
 
     pub fn confirm_section_choice(&mut self) {
         if matches!(self.selected, 6 | 7) {
+            self.reviewed_settings[self.selected] = true;
             self.section_open = false;
             return;
         }
@@ -862,6 +858,7 @@ impl App {
         if current.is_none() || delta > 0 {
             self.adjust(delta as isize);
         }
+        self.reviewed_settings[self.selected] = true;
         self.section_open = false;
     }
 
@@ -995,7 +992,8 @@ impl App {
 
     pub fn cancel_save_overwrite(&mut self) {
         self.confirm_save_overwrite = false;
-        self.status = "Profile overwrite cancelled; existing ./agsi.toml was left unchanged.".into();
+        self.status =
+            "Profile overwrite cancelled; existing ./agsi.toml was left unchanged.".into();
     }
 }
 
@@ -1038,7 +1036,7 @@ fn user_service_choices(init: InitSystem) -> &'static [UserServices] {
             UserServices::Turnstile,
         ],
         InitSystem::Runit => &[UserServices::None, UserServices::Userspawn],
-        InitSystem::S6 => &[UserServices::Manual],
+        InitSystem::S6 => &[UserServices::None, UserServices::Userspawn],
     }
 }
 
@@ -1060,8 +1058,8 @@ fn cycle<T: Copy + PartialEq>(current: T, options: &[T], delta: isize) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use crate::discovery::{BlockDevice, BlockPartition};
+    use std::fs;
 
     #[test]
     fn cosmalia_is_hidden_when_init_is_not_dinit() {
@@ -1120,10 +1118,10 @@ mod tests {
     }
 
     #[test]
-    fn s6_offers_only_manual_user_services_and_selects_it_automatically() {
+    fn s6_offers_userspawn_with_manual_service_setup() {
         assert_eq!(
             user_service_choices(InitSystem::S6),
-            &[UserServices::Manual]
+            &[UserServices::None, UserServices::Userspawn]
         );
 
         let mut app = App::new(InstallConfig::default(), sample_hardware());
@@ -1133,21 +1131,24 @@ mod tests {
         app.confirm_section_choice();
 
         assert_eq!(app.config.system.init_system, InitSystem::S6);
-        assert_eq!(app.config.system.user_services, UserServices::Manual);
+        assert_eq!(app.config.system.user_services, UserServices::None);
         app.selected = 12;
-        assert_eq!(app.single_options(), vec![("manual".to_owned(), true)]);
+        assert_eq!(
+            app.single_options(),
+            vec![("none".to_owned(), true), ("userspawn".to_owned(), false)]
+        );
     }
 
     #[test]
-    fn leaving_s6_resets_manual_user_services_to_init_default() {
+    fn leaving_s6_resets_userspawn_to_init_default() {
         let mut app = App::new(InstallConfig::default(), sample_hardware());
         app.config.system.init_system = InitSystem::S6;
-        app.config.system.user_services = UserServices::Manual;
+        app.config.system.user_services = UserServices::Userspawn;
         app.selected = 0;
 
-        app.adjust(-1);
+        app.adjust(-2);
 
-        assert_eq!(app.config.system.init_system, InitSystem::Runit);
+        assert_eq!(app.config.system.init_system, InitSystem::OpenRc);
         assert_eq!(app.config.system.user_services, UserServices::None);
     }
 
@@ -1292,14 +1293,63 @@ mod tests {
 
         assert_eq!(app.setting_status(1), SettingStatus::Attention);
         assert_eq!(app.setting_status(2), SettingStatus::Attention);
-        assert_eq!(app.setting_status(4), SettingStatus::Ready);
+        assert_eq!(app.setting_status(4), SettingStatus::Optional);
         app.config.disk.swap.mode = SwapMode::None;
         assert_eq!(app.setting_status(4), SettingStatus::Optional);
         assert_eq!(app.setting_status(5), SettingStatus::Optional);
         assert_eq!(app.setting_status(6), SettingStatus::Optional);
-        assert_eq!(app.setting_status(7), SettingStatus::Ready);
+        assert_eq!(app.setting_status(7), SettingStatus::Optional);
         assert_eq!(app.setting_status(14), SettingStatus::Optional);
         assert_eq!(app.setting_status(17), SettingStatus::Optional);
+    }
+
+    #[test]
+    fn untouched_settings_are_unreviewed() {
+        let app = App::new(InstallConfig::default(), HardwareSnapshot::default());
+
+        assert_eq!(app.setting_status(0), SettingStatus::Optional);
+        assert_eq!(app.setting_status(1), SettingStatus::Attention);
+    }
+
+    #[test]
+    fn reviewing_does_not_hide_a_missing_required_choice() {
+        let mut app = App::new(InstallConfig::default(), HardwareSnapshot::default());
+
+        app.reviewed_settings[1] = true;
+
+        assert_eq!(app.setting_status(1), SettingStatus::Attention);
+    }
+
+    #[test]
+    fn confirming_unchanged_single_choice_marks_it_reviewed() {
+        let mut app = App::new(InstallConfig::default(), sample_hardware());
+        app.selected = 0;
+
+        app.enter_section();
+        app.confirm_section_choice();
+
+        assert_eq!(app.setting_status(0), SettingStatus::Ready);
+    }
+
+    #[test]
+    fn confirming_multi_select_marks_it_reviewed() {
+        let mut app = App::new(InstallConfig::default(), sample_hardware());
+        app.selected = 6;
+
+        app.enter_section();
+        app.confirm_section_choice();
+
+        assert_eq!(app.setting_status(6), SettingStatus::Ready);
+    }
+
+    #[test]
+    fn changing_a_setting_marks_it_reviewed() {
+        let mut app = App::new(InstallConfig::default(), sample_hardware());
+        app.selected = 0;
+
+        app.adjust(1);
+
+        assert_eq!(app.setting_status(0), SettingStatus::Ready);
     }
 
     #[test]
@@ -1307,6 +1357,10 @@ mod tests {
         let mut app = App::new(InstallConfig::default(), sample_hardware());
         app.config.disk.target = Some("/dev/nvme0n1".into());
 
+        assert_eq!(app.setting_status(1), SettingStatus::Optional);
+        assert_eq!(app.setting_status(2), SettingStatus::Optional);
+        app.reviewed_settings[1] = true;
+        app.reviewed_settings[2] = true;
         assert_eq!(app.setting_status(1), SettingStatus::Ready);
         assert_eq!(app.setting_status(2), SettingStatus::Ready);
     }
@@ -1320,6 +1374,8 @@ mod tests {
         assert_eq!(app.setting_status(2), SettingStatus::Attention);
 
         app.config.disk.efi_partition = Some("/dev/nvme0n1p1".into());
+        assert_eq!(app.setting_status(2), SettingStatus::Optional);
+        app.reviewed_settings[2] = true;
         assert_eq!(app.setting_status(2), SettingStatus::Ready);
     }
 
@@ -1332,6 +1388,8 @@ mod tests {
 
         assert_eq!(app.setting_status(2), SettingStatus::Attention);
         app.config.disk.swap_partition = Some("/dev/nvme0n1p3".into());
+        assert_eq!(app.setting_status(2), SettingStatus::Optional);
+        app.reviewed_settings[2] = true;
         assert_eq!(app.setting_status(2), SettingStatus::Ready);
     }
 
@@ -1344,6 +1402,8 @@ mod tests {
         app.config.disk.root_partition = Some("/dev/nvme0n1p2".into());
         app.config.disk.efi_partition = Some("/dev/nvme0n1p1".into());
         app.config.disk.efi_policy = EfiPolicy::Preserve;
+        assert_eq!(app.setting_status(2), SettingStatus::Optional);
+        app.reviewed_settings[2] = true;
         assert_eq!(app.setting_status(2), SettingStatus::Ready);
 
         app.config.system.firmware = FirmwareMode::Bios;
@@ -1369,6 +1429,44 @@ mod tests {
                 .desktop_environments
                 .contains(&Desktop::Hyprland)
         );
+    }
+
+    #[test]
+    fn selecting_cosmic_does_not_disable_noctalia_greeter() {
+        let mut app = App::new(InstallConfig::default(), HardwareSnapshot::default());
+        app.selected = 6;
+        app.multi_cursor = DESKTOP_CHOICES
+            .iter()
+            .position(|desktop| *desktop == Desktop::Cosmic)
+            .expect("COSMIC is present in desktop choices");
+        app.config.software.noctalia_greeter = true;
+
+        app.toggle_multi_selection();
+
+        assert!(app.config.software.noctalia_greeter);
+        assert!(
+            app.config
+                .software
+                .desktop_environments
+                .contains(&Desktop::Cosmic)
+        );
+    }
+
+    #[test]
+    fn clearing_last_desktop_does_not_disable_noctalia_greeter() {
+        let mut app = App::new(InstallConfig::default(), HardwareSnapshot::default());
+        app.selected = 6;
+        app.config.software.desktop_environments = vec![Desktop::Plasma];
+        app.multi_cursor = DESKTOP_CHOICES
+            .iter()
+            .position(|desktop| *desktop == Desktop::Plasma)
+            .expect("Plasma is present in desktop choices");
+        app.config.software.noctalia_greeter = true;
+
+        app.toggle_multi_selection();
+
+        assert!(app.config.software.desktop_environments.is_empty());
+        assert!(app.config.software.noctalia_greeter);
     }
 
     #[test]
@@ -1511,5 +1609,4 @@ mod tests {
 
         fs::remove_file(path).unwrap();
     }
-
 }

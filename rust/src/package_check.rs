@@ -1,14 +1,22 @@
 //! Read-only checks against the currently enabled pacman sync databases.
 //! This never refreshes databases or installs packages.
 
-use std::{collections::BTreeMap, path::Path, process::Command};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, SystemTime},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::{
     config::{InstallConfig, Kernel},
     packages::{self, PackageSource},
 };
+
+const MAX_DATABASE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
@@ -16,6 +24,22 @@ pub enum Availability {
     Missing,
     Deferred,
     CouldNotCheck,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseStatus {
+    Ready,
+    Missing,
+    Stale,
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseCheck {
+    pub repository: String,
+    pub path: Option<PathBuf>,
+    pub status: DatabaseStatus,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,23 +52,71 @@ pub struct PackageCheck {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageCheckReport {
+    pub databases: Vec<DatabaseCheck>,
     pub checks: Vec<PackageCheck>,
 }
 
 impl PackageCheckReport {
     pub fn has_problems(&self) -> bool {
-        self.checks.iter().any(|check| {
-            matches!(
-                check.availability,
-                Availability::Missing | Availability::CouldNotCheck
-            )
-        })
+        self.databases
+            .iter()
+            .any(|database| database.status != DatabaseStatus::Ready)
+            || self.checks.iter().any(|check| {
+                matches!(
+                    check.availability,
+                    Availability::Missing | Availability::CouldNotCheck
+                )
+            })
     }
 
     pub fn render(&self) -> String {
         let mut output = String::from(
-            "ARTIX GRANULAR SYSTEM INSTALLER — READ-ONLY PACKAGE AVAILABILITY CHECK\n===================================================\n\n",
+            "ARTIX GRANULAR SYSTEM INSTALLER — READ-ONLY PACKAGE AVAILABILITY CHECK\n===================================================\n\nSYNC DATABASE HEALTH\n--------------------\n",
         );
+
+        for database in &self.databases {
+            let status = match database.status {
+                DatabaseStatus::Ready => "READY",
+                DatabaseStatus::Missing => "MISSING",
+                DatabaseStatus::Stale => "STALE",
+                DatabaseStatus::Unverified => "UNVERIFIED",
+            };
+            let path = database
+                .path
+                .as_ref()
+                .map(|path| format!(" ({})", path.display()))
+                .unwrap_or_default();
+            output.push_str(&format!(
+                "[{status}] {}{path} — {}\n",
+                database.repository, database.detail
+            ));
+        }
+
+        let healthy = self
+            .databases
+            .iter()
+            .filter(|item| item.status == DatabaseStatus::Ready)
+            .count();
+        let missing_db = self
+            .databases
+            .iter()
+            .filter(|item| item.status == DatabaseStatus::Missing)
+            .count();
+        let stale = self
+            .databases
+            .iter()
+            .filter(|item| item.status == DatabaseStatus::Stale)
+            .count();
+        let unverified_db = self
+            .databases
+            .iter()
+            .filter(|item| item.status == DatabaseStatus::Unverified)
+            .count();
+
+        output.push_str(&format!(
+            "Database summary: {healthy} ready, {missing_db} missing, {stale} stale, {unverified_db} unverified.\n\nPLANNED PACKAGE AVAILABILITY\n----------------------------\n"
+        ));
+
         for check in &self.checks {
             let status = match check.availability {
                 Availability::Available => "AVAILABLE",
@@ -81,7 +153,7 @@ impl PackageCheckReport {
             "\nSummary: {available} available, {missing} not found, {deferred} deferred, {unverified} unverified.\n"
         ));
         output.push_str(
-            "Only currently enabled sync databases were queried. No database refresh or package installation was performed.\n",
+            "Database health was inspected using pacman-conf and filesystem metadata. Only currently enabled repositories were queried. No database refresh or package installation was performed.\n",
         );
         output
     }
@@ -103,16 +175,43 @@ fn is_missing_error(stderr: &str, package: &str) -> bool {
 }
 
 pub fn check(config: &InstallConfig, pacman: &Path) -> Result<PackageCheckReport> {
-    check_with(config, |target| {
-        Command::new(pacman)
-            .arg("-Si")
-            .arg(target)
-            .output()
-            .with_context(|| format!("run {} -Si {target}", pacman.display()))
-    })
+    let databases = inspect_sync_databases();
+    check_with_databases(
+        config,
+        |target| {
+            Command::new(pacman)
+                .arg("-Si")
+                .arg(target)
+                .output()
+                .with_context(|| format!("run {} -Si {target}", pacman.display()))
+        },
+        databases,
+    )
 }
 
-fn check_with<F>(config: &InstallConfig, mut query: F) -> Result<PackageCheckReport>
+#[cfg(test)]
+fn check_with<F>(config: &InstallConfig, query: F) -> Result<PackageCheckReport>
+where
+    F: FnMut(&str) -> Result<std::process::Output>,
+{
+    // Synthetic healthy database: unit tests do not depend on host pacman state.
+    check_with_databases(
+        config,
+        query,
+        vec![DatabaseCheck {
+            repository: "test repository".into(),
+            path: None,
+            status: DatabaseStatus::Ready,
+            detail: "Synthetic database status for package-check tests.".into(),
+        }],
+    )
+}
+
+fn check_with_databases<F>(
+    config: &InstallConfig,
+    mut query: F,
+    databases: Vec<DatabaseCheck>,
+) -> Result<PackageCheckReport>
 where
     F: FnMut(&str) -> Result<std::process::Output>,
 {
@@ -151,6 +250,20 @@ where
                 .entry((*name).to_owned())
                 .or_insert((recipe.source, false));
         }
+    }
+
+    for name in &plan.greeter_packages {
+        packages.insert(
+            (*name).to_owned(),
+            (
+                if *name == "noctalia-greeter" {
+                    PackageSource::ArchExtra
+                } else {
+                    PackageSource::EnabledRepositories
+                },
+                false,
+            ),
+        );
     }
 
     for name in &plan.optional_service_packages {
@@ -234,7 +347,154 @@ where
     }
 
     checks.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(PackageCheckReport { checks })
+    Ok(PackageCheckReport { databases, checks })
+}
+
+fn pacman_conf_output(arguments: &[&str]) -> Result<String> {
+    let output = Command::new("pacman-conf")
+        .args(arguments)
+        .output()
+        .context("run pacman-conf to inspect pacman configuration")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "pacman-conf {} exited with status {}: {}",
+            arguments.join(" "),
+            output.status,
+            stderr.trim()
+        );
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn inspect_sync_databases() -> Vec<DatabaseCheck> {
+    let repository_output = match pacman_conf_output(&["--repo-list"]) {
+        Ok(output) => output,
+        Err(error) => {
+            return vec![DatabaseCheck {
+                repository: "repository configuration".into(),
+                path: None,
+                status: DatabaseStatus::Unverified,
+                detail: format!("Could not read enabled repositories: {error:#}"),
+            }];
+        }
+    };
+
+    let repositories: Vec<&str> = repository_output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    if repositories.is_empty() {
+        return vec![DatabaseCheck {
+            repository: "repository configuration".into(),
+            path: None,
+            status: DatabaseStatus::Missing,
+            detail: "pacman reports no enabled sync repositories.".into(),
+        }];
+    }
+
+    let database_path = match pacman_conf_output(&["DBPath"]) {
+        Ok(path) if !path.is_empty() => PathBuf::from(path),
+        Ok(_) => {
+            return repositories
+                .into_iter()
+                .map(|repository| DatabaseCheck {
+                    repository: repository.into(),
+                    path: None,
+                    status: DatabaseStatus::Unverified,
+                    detail: "pacman-conf returned an empty DBPath.".into(),
+                })
+                .collect();
+        }
+        Err(error) => {
+            return repositories
+                .into_iter()
+                .map(|repository| DatabaseCheck {
+                    repository: repository.into(),
+                    path: None,
+                    status: DatabaseStatus::Unverified,
+                    detail: format!("Could not read pacman's DBPath: {error:#}"),
+                })
+                .collect();
+        }
+    };
+
+    let now = SystemTime::now();
+    repositories
+        .into_iter()
+        .map(|repository| {
+            let path = database_path.join("sync").join(format!("{repository}.db"));
+            inspect_database(repository, path, now)
+        })
+        .collect()
+}
+
+fn inspect_database(repository: &str, path: PathBuf, now: SystemTime) -> DatabaseCheck {
+    let (status, detail) = match fs::metadata(&path) {
+        Ok(metadata) if metadata.len() == 0 => (
+            DatabaseStatus::Unverified,
+            "The sync database file is empty.".into(),
+        ),
+        Ok(metadata) => match metadata.modified() {
+            Ok(modified) => {
+                let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+                let status = database_status_for_age(age);
+                let detail = if status == DatabaseStatus::Stale {
+                    format!(
+                        "Last modified approximately {} ago; older than the seven-day freshness threshold. Refresh it manually before installation.",
+                        format_age(age)
+                    )
+                } else {
+                    format!(
+                        "Sync database exists and was modified approximately {} ago.",
+                        format_age(age)
+                    )
+                };
+                (status, detail)
+            }
+            Err(error) => (
+                DatabaseStatus::Unverified,
+                format!("Could not read the database modification time: {error}"),
+            ),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+            DatabaseStatus::Missing,
+            "Sync database file does not exist. Synchronize repositories manually before installation.".into(),
+        ),
+        Err(error) => (
+            DatabaseStatus::Unverified,
+            format!("Could not inspect the sync database file: {error}"),
+        ),
+    };
+
+    DatabaseCheck {
+        repository: repository.into(),
+        path: Some(path),
+        status,
+        detail,
+    }
+}
+
+fn database_status_for_age(age: Duration) -> DatabaseStatus {
+    if age > MAX_DATABASE_AGE {
+        DatabaseStatus::Stale
+    } else {
+        DatabaseStatus::Ready
+    }
+}
+
+fn format_age(age: Duration) -> String {
+    let days = age.as_secs() / 86_400;
+    let hours = (age.as_secs() % 86_400) / 3_600;
+    if days > 0 {
+        format!("{days} days, {hours} hours")
+    } else {
+        format!("{hours} hours")
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +544,10 @@ mod tests {
             "galaxy/cosmic-session"
         );
         assert_eq!(repository_target("grub", PackageSource::Artix), "grub");
+        assert_eq!(
+            repository_target("noctalia-greeter", PackageSource::ArchExtra),
+            "extra/noctalia-greeter"
+        );
     }
 
     #[test]
@@ -300,6 +564,52 @@ mod tests {
     }
 
     #[test]
+    fn flags_sync_databases_older_than_seven_days_as_stale() {
+        assert_eq!(
+            database_status_for_age(MAX_DATABASE_AGE),
+            DatabaseStatus::Ready
+        );
+        assert_eq!(
+            database_status_for_age(MAX_DATABASE_AGE + Duration::from_secs(1)),
+            DatabaseStatus::Stale
+        );
+    }
+
+    #[test]
+    fn database_health_problems_block_the_package_report() {
+        for status in [
+            DatabaseStatus::Missing,
+            DatabaseStatus::Stale,
+            DatabaseStatus::Unverified,
+        ] {
+            let report = PackageCheckReport {
+                databases: vec![DatabaseCheck {
+                    repository: "test".into(),
+                    path: None,
+                    status,
+                    detail: "test".into(),
+                }],
+                checks: Vec::new(),
+            };
+            assert!(report.has_problems(), "{status:?} should block readiness");
+        }
+    }
+
+    #[test]
+    fn healthy_database_does_not_block_the_package_report() {
+        let report = PackageCheckReport {
+            databases: vec![DatabaseCheck {
+                repository: "test".into(),
+                path: None,
+                status: DatabaseStatus::Ready,
+                detail: "test".into(),
+            }],
+            checks: Vec::new(),
+        };
+        assert!(!report.has_problems());
+    }
+
+    #[test]
     fn checks_current_repository_packages_without_installing_them() {
         let mut config = InstallConfig::default();
         config.software.desktop_environments.clear();
@@ -313,6 +623,76 @@ mod tests {
         assert!(!report.checks.iter().any(|item| item.name == "base-devel"));
         assert!(report.checks.iter().any(|item| item.name == "autoconf"));
         assert!(report.has_problems());
+    }
+
+    #[test]
+    fn noctalia_greeter_is_checked_in_arch_extra_and_greetd_in_enabled_repositories() {
+        let mut config = InstallConfig::default();
+        config.software.noctalia_greeter = true;
+        let report = check_with(&config, |_target| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"Name : package\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        })
+        .unwrap();
+        for name in ["greetd", "noctalia-greeter", "greetd-dinit"] {
+            let check = report.checks.iter().find(|item| item.name == name).unwrap();
+            assert_eq!(
+                check.source,
+                if name == "noctalia-greeter" {
+                    PackageSource::ArchExtra
+                } else {
+                    PackageSource::EnabledRepositories
+                }
+            );
+            assert_eq!(check.availability, Availability::Available);
+        }
+    }
+
+    #[test]
+    fn unavailable_noctalia_greeter_blocks_the_package_report() {
+        let mut config = InstallConfig::default();
+        config.software.noctalia_greeter = true;
+        let report = mock_pacman(&config).unwrap();
+        assert!(report.checks.iter().any(|item| {
+            item.name == "noctalia-greeter" && item.availability == Availability::Missing
+        }));
+        assert!(report.has_problems());
+    }
+
+    #[test]
+    fn cosmic_and_noctalia_use_enabled_repository_lookup_for_greetd() {
+        let mut config = InstallConfig::default();
+        config.software.desktop_environments.push(Desktop::Cosmic);
+        config.software.noctalia_greeter = true;
+        let report = check_with(&config, |_target| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"Name : package\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        })
+        .unwrap();
+        let greetd = report
+            .checks
+            .iter()
+            .find(|item| item.name == "greetd")
+            .unwrap();
+        let cosmic_greeter = report
+            .checks
+            .iter()
+            .find(|item| item.name == "cosmic-greeter")
+            .unwrap();
+        assert_eq!(greetd.source, PackageSource::EnabledRepositories);
+        assert_eq!(cosmic_greeter.source, PackageSource::ArtixGalaxy);
+        let noctalia = report
+            .checks
+            .iter()
+            .find(|item| item.name == "noctalia-greeter")
+            .unwrap();
+        assert_eq!(noctalia.source, PackageSource::ArchExtra);
     }
 
     #[test]

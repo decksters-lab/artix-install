@@ -451,7 +451,10 @@ impl InstallConfig {
                 self.system.user_services,
                 UserServices::None | UserServices::Userspawn
             ),
-            InitSystem::S6 => self.system.user_services == UserServices::Manual,
+            InitSystem::S6 => matches!(
+                self.system.user_services,
+                UserServices::None | UserServices::Userspawn | UserServices::Manual
+            ),
         };
         if !user_services_supported {
             issues.push(format!(
@@ -487,15 +490,6 @@ impl InstallConfig {
             issues.push(
                 "SwayFX and Umbriel require conflicting scenefx versions; select only one".into(),
             );
-        }
-        if self.software.noctalia_greeter
-            && (self.software.desktop_environments.is_empty()
-                || self
-                    .software
-                    .desktop_environments
-                    .contains(&Desktop::Cosmic))
-        {
-            issues.push("noctalia-greeter requires a non-COSMIC desktop/WM selection".into());
         }
         if issues.is_empty() {
             Ok(())
@@ -685,6 +679,24 @@ mod tests {
     }
 
     #[test]
+    fn noctalia_greeter_is_independent_of_desktop_selection() {
+        let mut config = InstallConfig::default();
+        config.software.noctalia_greeter = true;
+
+        // Bare installation with Noctalia Greeter is a valid configuration choice.
+        assert!(config.validate().is_ok());
+
+        config.software.desktop_environments = vec![Desktop::Cosmic];
+        assert!(config.validate().is_ok());
+
+        config.software.desktop_environments = vec![Desktop::Plasma];
+        assert!(config.validate().is_ok());
+
+        config.software.desktop_environments = vec![Desktop::MangoWm];
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn user_service_options_are_init_specific() {
         let mut config = InstallConfig::default();
         config.system.init_system = InitSystem::S6;
@@ -696,16 +708,12 @@ mod tests {
                 .iter()
                 .any(|issue| issue.contains("user_services"))
         );
-        config.system.user_services = UserServices::Manual;
+        config.system.user_services = UserServices::Userspawn;
         assert!(config.validate().is_ok());
         config.system.user_services = UserServices::None;
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .iter()
-                .any(|issue| issue.contains("user_services"))
-        );
+        assert!(config.validate().is_ok());
+        config.system.user_services = UserServices::Manual;
+        assert!(config.validate().is_ok());
 
         config.system.init_system = InitSystem::OpenRc;
         config.system.user_services = UserServices::Userspawn;

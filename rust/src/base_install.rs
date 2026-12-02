@@ -146,13 +146,16 @@ pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<
     ensure_pristine_target()?;
 
     let plan = packages::build_package_plan(config);
-    if plan
-        .desktop_recipes
-        .iter()
-        .any(|recipe| recipe.source != PackageSource::Artix)
-    {
+    if plan.desktop_recipes.iter().any(|recipe| {
+        matches!(
+            recipe.source,
+            PackageSource::ArchExtra
+                | PackageSource::LiveRepositoryChoice
+                | PackageSource::ExternalBuild
+        )
+    }) {
         bail!(
-            "the selected desktop recipe needs a non-default repository or external build; resolve that source before basestrap"
+            "the selected desktop recipe needs Arch [extra], an unresolved repository choice, or an external build; resolve that source before basestrap"
         );
     }
     if !plan.kernel_notes.is_empty() || plan.deferred.len() > 2 {
@@ -162,14 +165,9 @@ pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<
     }
     let package_report = package_check::check(config, Path::new("pacman"))
         .context("check the complete selected package plan before basestrap")?;
-    if package_report.checks.iter().any(|check| {
-        matches!(
-            check.availability,
-            Availability::Missing | Availability::CouldNotCheck
-        )
-    }) {
+    if package_report.has_problems() {
         bail!(
-            "one or more required packages are missing or could not be verified; run --check-packages and resolve the report before basestrap"
+            "one or more required packages or sync databases are missing, stale, or could not be verified; run --check-packages and resolve the report before basestrap"
         );
     }
 
@@ -192,6 +190,9 @@ pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<
         add(name);
     }
     for name in &plan.init_packages {
+        add(name);
+    }
+    for name in &plan.greeter_packages {
         add(name);
     }
     for name in &plan.user_service_packages {
