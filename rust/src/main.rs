@@ -4,6 +4,7 @@ mod bootloader;
 mod config;
 mod discovery;
 mod greeter_config;
+mod guided;
 mod package_check;
 mod packages;
 mod partition;
@@ -205,6 +206,24 @@ struct Args {
         ]
     )]
     verify_install: bool,
+    /// Run every supported stage in order on the configured disk (requires --confirm-guided).
+    #[arg(
+        long,
+        requires = "config",
+        conflicts_with_all = [
+            "plan", "validate", "hardware", "preflight", "check_packages", "write_default",
+            "apply_partition_table", "format_root", "prepare_efi", "mount_target",
+            "generate_fstab", "install_base", "configure_system", "configure_user",
+            "configure_services", "configure_greeter", "install_bootloader", "verify_install"
+        ]
+    )]
+    guided_install: bool,
+    /// Exact configured whole-disk path confirmation required by --guided-install.
+    #[arg(long, value_name = "DEVICE", requires = "guided_install")]
+    confirm_guided: Option<String>,
+    /// Continue --guided-install at STAGE instead of the beginning; earlier stages are not repeated.
+    #[arg(long, value_name = "STAGE", requires = "guided_install")]
+    resume_from: Option<String>,
     /// Write the default configuration to FILE and exit.
     #[arg(long, value_name = "FILE")]
     write_default: Option<PathBuf>,
@@ -244,6 +263,31 @@ fn run() -> Result<()> {
         }
         None => InstallConfig::default(),
     };
+    if args.guided_install {
+        if !has_explicit_config {
+            bail!("--guided-install requires an explicit --config file");
+        }
+        let confirmation = args.confirm_guided.as_deref().context(
+            "--guided-install requires --confirm-guided with the exact configured disk path",
+        )?;
+        let resume_from = match args.resume_from.as_deref() {
+            Some(name) => Some(guided::Stage::from_name(name).with_context(|| {
+                format!(
+                    "unknown stage `{name}`; valid stages: {}",
+                    guided::stage_names()
+                )
+            })?),
+            None => None,
+        };
+        guided::run_guided(
+            &config,
+            confirmation,
+            resume_from,
+            &mut guided::LiveRunner,
+            &mut std::io::stdout(),
+        )?;
+        return Ok(());
+    }
     if args.configure_system {
         if !has_explicit_config {
             bail!("--configure-system requires an explicit --config file");

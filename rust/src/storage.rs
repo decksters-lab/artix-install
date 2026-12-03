@@ -41,6 +41,32 @@ impl TargetIdentity {
     }
 }
 
+/// EFI and root partition paths of the configured disk, read from its live
+/// partition table after verifying that the table matches the automatic
+/// layout. The guided install uses these as the exact-path confirmations the
+/// individual stages require.
+pub fn automatic_partition_paths(
+    config: &InstallConfig,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let selected = config
+        .disk
+        .target
+        .as_deref()
+        .context("select a target disk before reading its partition table")?;
+    let table = read_partition_table(selected)?;
+    verify_partition_table_dump(config, &table)?;
+    let efi_path = table
+        .lines()
+        .find(|line| line.trim_start().starts_with("/dev/"))
+        .and_then(|line| {
+            line.split_once(':')
+                .map(|(path, _)| Path::new(path.trim()).to_path_buf())
+        })
+        .context("partition table does not identify an EFI partition")?;
+    let root_path = root_partition_path(&table)?;
+    Ok((efi_path, root_path))
+}
+
 pub fn apply_automatic_partition_table(
     config: &InstallConfig,
     typed_confirmation: &str,

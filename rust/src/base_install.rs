@@ -21,6 +21,42 @@ const TARGET_BOOT: &str = "/mnt/boot";
 
 /// Install the selected Artix base system after revalidating the exact mounted target.
 /// The caller must supply the exact configured whole-disk path as a second confirmation.
+/// Read-only checks that the selected package plan can be installed by
+/// basestrap: no unresolved package sources, no unresolved external
+/// requirements, and every required package present in the currently enabled
+/// sync databases. The guided install runs this before touching the disk so a
+/// package problem cannot be discovered after partitioning.
+pub fn ensure_plan_installable(
+    config: &InstallConfig,
+) -> Result<package_check::PackageCheckReport> {
+    let plan = packages::build_package_plan(config);
+    if plan.desktop_recipes.iter().any(|recipe| {
+        matches!(
+            recipe.source,
+            PackageSource::ArchExtra
+                | PackageSource::LiveRepositoryChoice
+                | PackageSource::ExternalBuild
+        )
+    }) {
+        bail!(
+            "the selected desktop recipe needs Arch [extra], an unresolved repository choice, or an external build; resolve that source before basestrap"
+        );
+    }
+    if !plan.kernel_notes.is_empty() || plan.deferred.len() > 2 {
+        bail!(
+            "the selected package plan has unresolved external repository requirements; basestrap was not started"
+        );
+    }
+    let package_report = package_check::check(config, Path::new("pacman"))
+        .context("check the complete selected package plan before basestrap")?;
+    if package_report.has_problems() {
+        bail!(
+            "one or more required packages or sync databases are missing, stale, or could not be verified; run --check-packages and resolve the report before basestrap"
+        );
+    }
+    Ok(package_report)
+}
+
 pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<String> {
     config.validate().map_err(|issues| {
         anyhow::anyhow!(
@@ -145,31 +181,8 @@ pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<
     // before basestrap after package queries have completed.
     ensure_pristine_target()?;
 
+    let package_report = ensure_plan_installable(config)?;
     let plan = packages::build_package_plan(config);
-    if plan.desktop_recipes.iter().any(|recipe| {
-        matches!(
-            recipe.source,
-            PackageSource::ArchExtra
-                | PackageSource::LiveRepositoryChoice
-                | PackageSource::ExternalBuild
-        )
-    }) {
-        bail!(
-            "the selected desktop recipe needs Arch [extra], an unresolved repository choice, or an external build; resolve that source before basestrap"
-        );
-    }
-    if !plan.kernel_notes.is_empty() || plan.deferred.len() > 2 {
-        bail!(
-            "the selected package plan has unresolved external repository requirements; basestrap was not started"
-        );
-    }
-    let package_report = package_check::check(config, Path::new("pacman"))
-        .context("check the complete selected package plan before basestrap")?;
-    if package_report.has_problems() {
-        bail!(
-            "one or more required packages or sync databases are missing, stale, or could not be verified; run --check-packages and resolve the report before basestrap"
-        );
-    }
 
     let mut package_names = Vec::<String>::new();
     let mut add = |name: &str| {

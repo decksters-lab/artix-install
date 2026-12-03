@@ -4,7 +4,7 @@
 
 A Rust + Ratatui reimplementation track for [decksters-lab/artix-install](https://github.com/decksters-lab/artix-install).
 
-> **Status: experimental installer prototype.** The Rust binary has guarded storage stages for automatic partitioning, ext4 root formatting, safe EFI preparation, target mounting, UUID-based fstab generation, Artix basestrap installation, an initial post-install system-identity stage, and a guarded target-user stage that creates the configured account, prompts for its password interactively, and configures the selected doas/sudo wheel policy. Offline Dinit service activation is implemented for core, network, selected user services, greetd, and ZRAM through Artix's zramen packages. Noctalia Greeter has a guarded greetd configuration stage with backup/rollback and state initialization. OpenRC/runit/s6 activation, non-GRUB bootloaders, BIOS boot, and full guided installation remain pending. GRUB installation is currently UEFI-only, and a read-only `--verify-install` stage checks the completed configuration. Neither GRUB installation nor the final verifier has yet been VM-tested; a successful reboot test remains required. Keep using the existing `artix-install.sh` for real installs until the Rust port reaches feature parity and passes disposable-VM testing.
+> **Status: experimental installer prototype.** The Rust binary has guarded storage stages for automatic partitioning, ext4 root formatting, safe EFI preparation, target mounting, UUID-based fstab generation, Artix basestrap installation, an initial post-install system-identity stage, and a guarded target-user stage that creates the configured account, prompts for its password interactively, and configures the selected doas/sudo wheel policy. Offline Dinit service activation is implemented for core, network, selected user services, greetd, and ZRAM through Artix's zramen packages. Noctalia Greeter has a guarded greetd configuration stage with backup/rollback and state initialization. OpenRC/runit/s6 activation, non-GRUB bootloaders, BIOS boot, and VM validation of the complete guided installation remain pending. GRUB installation is currently UEFI-only, and a read-only `--verify-install` stage checks the completed configuration. Neither GRUB installation nor the final verifier has yet been VM-tested; a successful reboot test remains required. Keep using the existing `artix-install.sh` for real installs until the Rust port reaches feature parity and passes disposable-VM testing.
 
 ## Build
 
@@ -31,7 +31,11 @@ cargo run -- --config agsi.toml --configure-greeter
 cargo run -- --config agsi.toml --configure-services
 cargo run -- --config agsi.toml --install-bootloader
 cargo run -- --config agsi.toml --verify-install
+cargo run -- --config agsi.toml --guided-install --confirm-guided /dev/disk/by-id/EXAMPLE
+cargo run -- --config agsi.toml --guided-install --confirm-guided /dev/disk/by-id/EXAMPLE --resume-from configure-system
 ```
+
+`--guided-install` runs the stages above in order: preflight, package check, partition table, root format, EFI, mount, fstab, basestrap, system, user, greeter (only when selected), services, GRUB, verify. It is limited to what the individual stages support (automatic UEFI/ext4, no encryption, no swap or ZRAM, Dinit, GRUB) and refuses any other profile before it touches the disk. The only confirmation is the exact configured disk path; the partition-path confirmations of the formatting stages are derived from that disk's live partition table. If a stage fails the run stops and names the `--resume-from` stage to continue from; earlier stages are not repeated. Each stage still enforces its own checks. The flow has unit tests with a mock runner but has not been run on a real disk or in a VM.
 
 Inside the TUI:
 

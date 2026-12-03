@@ -22,7 +22,7 @@ The storage and basestrap executors currently support only automatic, unencrypte
 - Network configuration and broader post-base integration beyond the current hostname/locale/timezone/keymap and user/privilege stages.
 - Swap setup (swap partition, swapfile, zram and zswap) and OpenRC/runit/s6 service activation.
 - Bootloader installation/configuration, initramfs generation, and first-boot validation.
-- A complete guided one-action installation workflow.
+- VM validation of the guided one-action installation (`--guided-install`), which chains the stages above for unencrypted automatic UEFI/ext4 Dinit profiles with GRUB but has not been run on a real disk.
 
 Do not treat the current Rust prototype as a replacement for the Bash installer.
 
