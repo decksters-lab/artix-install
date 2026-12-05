@@ -36,8 +36,8 @@ pub enum Stage {
     FormatRoot,
     PrepareEfi,
     MountTarget,
-    GenerateFstab,
     InstallBase,
+    GenerateFstab,
     ConfigureSystem,
     ConfigureUser,
     ConfigureGreeter,
@@ -53,8 +53,8 @@ pub const ALL_STAGES: [Stage; 14] = [
     Stage::FormatRoot,
     Stage::PrepareEfi,
     Stage::MountTarget,
-    Stage::GenerateFstab,
     Stage::InstallBase,
+    Stage::GenerateFstab,
     Stage::ConfigureSystem,
     Stage::ConfigureUser,
     Stage::ConfigureGreeter,
@@ -396,9 +396,11 @@ mod tests {
         assert!(position(Stage::PartitionTable) < position(Stage::FormatRoot));
         assert!(position(Stage::FormatRoot) < position(Stage::PrepareEfi));
         assert!(position(Stage::PrepareEfi) < position(Stage::MountTarget));
-        assert!(position(Stage::MountTarget) < position(Stage::GenerateFstab));
-        assert!(position(Stage::GenerateFstab) < position(Stage::InstallBase));
-        assert!(position(Stage::InstallBase) < position(Stage::ConfigureSystem));
+        assert!(position(Stage::MountTarget) < position(Stage::InstallBase));
+        // basestrap creates /mnt/etc, which fstab generation requires.
+        assert!(position(Stage::InstallBase) < position(Stage::GenerateFstab));
+        // Every configure stage refuses to run without the installed fstab.
+        assert!(position(Stage::GenerateFstab) < position(Stage::ConfigureSystem));
         assert!(position(Stage::ConfigureSystem) < position(Stage::ConfigureUser));
         assert!(position(Stage::ConfigureServices) < position(Stage::InstallBootloader));
         assert_eq!(order.last(), Some(&Stage::VerifyInstall));
@@ -512,7 +514,7 @@ mod tests {
         runner.fail_at = Some(Stage::InstallBase);
         let (result, output) = run(&supported_config(), DISK, None, &mut runner);
         let error = format!("{:#}", result.unwrap_err());
-        assert!(error.contains("stage `install-base` failed after 7 completed stage(s)"));
+        assert!(error.contains("stage `install-base` failed after 6 completed stage(s)"));
         assert!(error.contains("simulated failure"));
         assert!(error.contains("--resume-from install-base"));
         assert_eq!(runner.calls.last(), Some(&Stage::InstallBase));
