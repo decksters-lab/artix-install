@@ -370,6 +370,58 @@ mod tests {
         (result, String::from_utf8(out).unwrap())
     }
 
+    /// Stages that must already have run, taken from each stage's own refusal
+    /// message, for example "/mnt/etc does not exist; install the base system
+    /// with basestrap first" or "run --generate-fstab and --configure-system
+    /// before --configure-user". The exhaustive match forces a new stage to
+    /// declare its prerequisites before it can be added.
+    fn prerequisites(stage: Stage) -> &'static [Stage] {
+        use Stage::*;
+        match stage {
+            Preflight => &[],
+            CheckPackages => &[Preflight],
+            PartitionTable => &[Preflight, CheckPackages],
+            FormatRoot | PrepareEfi => &[PartitionTable],
+            MountTarget => &[FormatRoot, PrepareEfi],
+            InstallBase => &[MountTarget],
+            GenerateFstab => &[InstallBase],
+            ConfigureSystem => &[GenerateFstab],
+            ConfigureUser | ConfigureGreeter | ConfigureServices | InstallBootloader => {
+                &[ConfigureSystem]
+            }
+            VerifyInstall => &[ConfigureUser, ConfigureServices, InstallBootloader],
+        }
+    }
+
+    #[test]
+    fn every_stage_runs_after_all_of_its_prerequisites() {
+        for greeter in [false, true] {
+            let mut config = supported_config();
+            config.software.noctalia_greeter = greeter;
+            let order = stages(&config);
+            for (index, stage) in order.iter().enumerate() {
+                for needed in prerequisites(*stage) {
+                    let position = order
+                        .iter()
+                        .position(|candidate| candidate == needed)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{} needs {}, which is not scheduled",
+                                stage.name(),
+                                needed.name()
+                            )
+                        });
+                    assert!(
+                        position < index,
+                        "{} must run after {}",
+                        stage.name(),
+                        needed.name()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn default_profile_with_a_target_is_supported() {
         assert!(unsupported_reasons(&supported_config()).is_empty());
