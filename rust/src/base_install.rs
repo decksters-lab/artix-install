@@ -206,7 +206,11 @@ pub fn install_base(config: &InstallConfig, typed_confirmation: &str) -> Result<
         add(name);
     }
     for name in &plan.greeter_packages {
-        add(name);
+        // Installed later inside the target by --install-greeter; the live
+        // ISO's repositories do not carry it.
+        if *name != crate::greeter_source::PACKAGE {
+            add(name);
+        }
     }
     for name in &plan.theme_packages {
         add(name);

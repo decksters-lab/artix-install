@@ -4,6 +4,8 @@ mod bootloader;
 mod config;
 mod discovery;
 mod greeter_config;
+mod greeter_install;
+mod greeter_source;
 mod guided;
 mod package_check;
 mod packages;
@@ -182,6 +184,19 @@ struct Args {
         ]
     )]
     configure_greeter: bool,
+    /// Enable Arch [extra] or CachyOS inside the target and install noctalia-greeter there.
+    #[arg(
+        long,
+        requires = "config",
+        conflicts_with_all = [
+            "plan", "validate", "hardware", "preflight", "check_packages", "write_default",
+            "apply_partition_table", "format_root", "prepare_efi", "mount_target",
+            "generate_fstab", "install_base", "configure_system", "configure_user",
+            "configure_services", "configure_greeter", "install_bootloader", "verify_install",
+            "guided_install"
+        ]
+    )]
+    install_greeter: bool,
     /// Install and configure GRUB for the verified UEFI target.
     #[arg(
         long,
@@ -309,6 +324,14 @@ fn run() -> Result<()> {
             bail!("--configure-services requires an explicit --config file");
         }
         let result = service_config::configure_services(&config)?;
+        println!("{result}");
+        return Ok(());
+    }
+    if args.install_greeter {
+        if !has_explicit_config {
+            bail!("--install-greeter requires an explicit --config file");
+        }
+        let result = greeter_install::install_greeter(&config)?;
         println!("{result}");
         return Ok(());
     }

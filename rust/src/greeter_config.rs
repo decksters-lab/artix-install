@@ -220,7 +220,7 @@ fn run_setup_helper(helper: &Path, greeter_user: &str) -> Result<()> {
     Ok(())
 }
 
-fn verify_installed_target(config: &InstallConfig) -> Result<()> {
+pub(crate) fn verify_installed_target(config: &InstallConfig) -> Result<()> {
     let disk = config
         .disk
         .target

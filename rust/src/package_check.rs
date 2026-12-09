@@ -186,7 +186,7 @@ fn is_missing_error(stderr: &str, package: &str) -> bool {
 
 pub fn check(config: &InstallConfig, pacman: &Path) -> Result<PackageCheckReport> {
     let databases = inspect_sync_databases();
-    check_with_databases(
+    let mut report = check_with_databases(
         config,
         |target| {
             Command::new(pacman)
@@ -196,7 +196,15 @@ pub fn check(config: &InstallConfig, pacman: &Path) -> Result<PackageCheckReport
                 .with_context(|| format!("run {} -Si {target}", pacman.display()))
         },
         databases,
-    )
+    )?;
+    // noctalia-greeter is installed from Arch [extra] or CachyOS inside the
+    // target, so enabled-database lookup on the live ISO cannot judge it.
+    crate::greeter_source::refine_report(
+        config,
+        &mut report,
+        &mut crate::greeter_source::LiveProbe::new(pacman),
+    );
+    Ok(report)
 }
 
 #[cfg(test)]

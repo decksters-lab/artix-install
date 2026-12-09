@@ -23,6 +23,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::{
     Bootloader, Filesystem, FirmwareMode, InitSystem, InstallConfig, Partitioning, SwapMode,
 };
+use crate::greeter_install;
 use crate::{
     base_install, bootloader, discovery, greeter_config, preflight, service_config, storage,
     system_config, user_config, verify_install,
@@ -40,13 +41,14 @@ pub enum Stage {
     GenerateFstab,
     ConfigureSystem,
     ConfigureUser,
+    InstallGreeter,
     ConfigureGreeter,
     ConfigureServices,
     InstallBootloader,
     VerifyInstall,
 }
 
-pub const ALL_STAGES: [Stage; 14] = [
+pub const ALL_STAGES: [Stage; 15] = [
     Stage::Preflight,
     Stage::CheckPackages,
     Stage::PartitionTable,
@@ -57,6 +59,7 @@ pub const ALL_STAGES: [Stage; 14] = [
     Stage::GenerateFstab,
     Stage::ConfigureSystem,
     Stage::ConfigureUser,
+    Stage::InstallGreeter,
     Stage::ConfigureGreeter,
     Stage::ConfigureServices,
     Stage::InstallBootloader,
@@ -76,6 +79,7 @@ impl Stage {
             Self::InstallBase => "install-base",
             Self::ConfigureSystem => "configure-system",
             Self::ConfigureUser => "configure-user",
+            Self::InstallGreeter => "install-greeter",
             Self::ConfigureGreeter => "configure-greeter",
             Self::ConfigureServices => "configure-services",
             Self::InstallBootloader => "install-bootloader",
@@ -99,6 +103,9 @@ impl Stage {
             Self::InstallBase => "install the package plan with basestrap",
             Self::ConfigureSystem => "write hostname, locale, timezone and keymap",
             Self::ConfigureUser => "create the user (asks for the password interactively)",
+            Self::InstallGreeter => {
+                "enable Arch extra or CachyOS inside the target and install noctalia-greeter"
+            }
             Self::ConfigureGreeter => "configure Noctalia Greeter for greetd",
             Self::ConfigureServices => "enable the selected Dinit services",
             Self::InstallBootloader => "install and configure GRUB for UEFI",
@@ -127,7 +134,10 @@ pub fn stages(config: &InstallConfig) -> Vec<Stage> {
     ALL_STAGES
         .iter()
         .copied()
-        .filter(|stage| *stage != Stage::ConfigureGreeter || config.software.noctalia_greeter)
+        .filter(|stage| {
+            !matches!(stage, Stage::InstallGreeter | Stage::ConfigureGreeter)
+                || config.software.noctalia_greeter
+        })
         .collect()
 }
 
@@ -300,6 +310,7 @@ impl StageRunner for LiveRunner {
             Stage::InstallBase => base_install::install_base(config, disk),
             Stage::ConfigureSystem => system_config::configure_system(config),
             Stage::ConfigureUser => user_config::configure_user(config),
+            Stage::InstallGreeter => greeter_install::install_greeter(config),
             Stage::ConfigureGreeter => greeter_config::configure_greeter(config),
             Stage::ConfigureServices => service_config::configure_services(config),
             Stage::InstallBootloader => bootloader::install_grub_uefi(config),
@@ -386,9 +397,11 @@ mod tests {
             InstallBase => &[MountTarget],
             GenerateFstab => &[InstallBase],
             ConfigureSystem => &[GenerateFstab],
-            ConfigureUser | ConfigureGreeter | ConfigureServices | InstallBootloader => {
+            ConfigureUser | InstallGreeter | ConfigureServices | InstallBootloader => {
                 &[ConfigureSystem]
             }
+            // The package must be in the target before its helper is configured.
+            ConfigureGreeter => &[InstallGreeter],
             VerifyInstall => &[ConfigureUser, ConfigureServices, InstallBootloader],
         }
     }
@@ -462,7 +475,8 @@ mod tests {
     fn greeter_stage_runs_only_when_selected_and_before_services() {
         let without = stages(&supported_config());
         assert!(!without.contains(&Stage::ConfigureGreeter));
-        assert_eq!(without.len(), ALL_STAGES.len() - 1);
+        assert!(!without.contains(&Stage::InstallGreeter));
+        assert_eq!(without.len(), ALL_STAGES.len() - 2);
 
         let mut config = supported_config();
         config.software.desktop_environments = vec![Desktop::Cosmic];
@@ -476,7 +490,11 @@ mod tests {
             .iter()
             .position(|stage| *stage == Stage::ConfigureServices)
             .unwrap();
-        assert!(greeter < services);
+        let install = with
+            .iter()
+            .position(|stage| *stage == Stage::InstallGreeter)
+            .unwrap();
+        assert!(install < greeter && greeter < services);
         assert_eq!(with.len(), ALL_STAGES.len());
     }
 
